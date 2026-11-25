@@ -997,6 +997,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val controllerConnectInFlight = AtomicBoolean(false)
     private var lastControllerConnectAttemptMs = 0L
     
+    /** Exact playback position (ms) from the controller; -1 when not connected. Used by the visualizer. */
+    fun currentPositionMs(): Long = mediaController?.currentPosition ?: -1L
+
     // Audio session ID for equalizer integration
     val audioSessionId: Int
         get() = mediaController?.audioSessionId ?: AudioEffect.ERROR_BAD_VALUE
@@ -3546,6 +3549,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
+    /** Non-blocking variant of [ensurePlaylistsSaved] for teardown: outlives the ViewModel scope. */
+    private fun flushPlaylistsAsync() {
+        if (!isPlaylistsLoaded) return
+        val snapshot = _playlists.value
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                savePlaylistsToRoom(snapshot)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error flushing playlists on clear", e)
+            }
+        }
+        try {
+            saveFavoriteSongs()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving favorites on clear", e)
+        }
+    }
+
     private fun loadSavedPlaylists() {
         viewModelScope.launch(Dispatchers.IO) {
             loadSavedPlaylistsInternal()
@@ -11164,8 +11185,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         Log.d(TAG, "ViewModel clearing, cleaning up resources")
         
-        // Ensure pending playlist changes and favorites are flushed to Room before scope cancellation
-        ensurePlaylistsSaved()
+        // Flush pending playlist changes and favorites without blocking the main thread.
+        // (runBlocking here caused "isn't responding" ANRs when the playlist lock was held,
+        // e.g. during a large Subsonic library sync while the activity was being destroyed.)
+        flushPlaylistsAsync()
         
         // Unregister broadcast receiver
         try {
