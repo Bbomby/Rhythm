@@ -20,3 +20,6 @@ private.properties.base64
 
 /app/release
 /.config
+
+# Rust visualizer engine build output
+native/rhythm-viz/target/

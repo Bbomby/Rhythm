@@ -1,0 +1,304 @@
+//! Final compositor for layered visualizers: each layer renders its composite
+//! into its own texture; the mixer stacks them on screen with a blend mode,
+//! opacity and an optional audio gate (layer fades with bass / mids / treble).
+
+use glow::HasContext;
+
+pub const BLEND_NORMAL: i32 = 0;
+pub const BLEND_ADD: i32 = 1;
+pub const BLEND_SCREEN: i32 = 2;
+pub const BLEND_MULTIPLY: i32 = 3;
+pub const BLEND_LIGHTEN: i32 = 4;
+pub const BLEND_DARKEN: i32 = 5;
+/// luma key: only the layer's bright features show (dark/flat background is transparent)
+pub const BLEND_KEY: i32 = 6;
+
+const VS: &str = r#"#version 300 es
+layout(location=0) in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+    v_uv = a_pos * 0.5 + 0.5;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+"#;
+
+const FS_HEAD: &str = r#"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform sampler2D u_rd;  // reaction-diffusion state (mapping 15)
+uniform int u_map;       // layer mapping (render::mapping), 0 = none
+uniform vec4 u_mp;       // x detail 1..6, y time, z beat envelope, w target aspect
+uniform vec3 u_ab;       // bass, mids, treble 0..1
+uniform float u_g;       // effective opacity (opacity * audio gate)
+uniform int u_mode;
+uniform float u_auto;    // 1 = auto exposure for overlays
+uniform float u_budget;  // 1/sqrt(overlay count) for accumulating modes
+uniform int u_video;     // 1 = layer is a video clip
+out vec4 o_color;
+const vec3 W = vec3(0.299, 0.587, 0.114);
+"#;
+
+const FS_MAIN: &str = r#"
+void main() {
+    vec3 c = u_map > 0 ? mapped(v_uv) : texture(u_tex, v_uv).rgb;
+    if (u_video == 1 && u_mode == 6) {
+        // video luma key. Footage is often bright across the whole frame (neon tunnels),
+        // where the preset key would hide it completely. Never darken the clip, lift dark
+        // clips, key relative to the clip's own average, and add a little vibrance so
+        // stacked clips keep their colour instead of averaging to grey.
+        float avgL = dot(textureLod(u_tex, vec2(0.5), 16.0).rgb, W);
+        float gain = clamp(0.3 / max(avgL, 0.04), 1.0, 1.6);
+        c = min(c * gain, vec3(1.0));
+        float l = dot(c, W);
+        float lo = min(avgL * gain + 0.05, 0.85);
+        c = clamp(vec3(l) + (c - vec3(l)) * 1.25, 0.0, 1.0);
+        o_color = vec4(c, smoothstep(lo, lo + 0.2, l) * u_g);
+        return;
+    }
+    if (u_auto > 0.5) {
+        // average brightness of the whole layer from its smallest mip level
+        float avgL = dot(textureLod(u_tex, vec2(0.5), 16.0).rgb, W);
+        c *= clamp(0.2 / max(avgL, 0.04), 0.35, 1.5);
+    }
+    if (u_mode == 6) {
+        // luma key: bright detail over, background transparent
+        float l = dot(c, W);
+        float avgL = dot(textureLod(u_tex, vec2(0.5), 16.0).rgb, W);
+        float key = clamp(avgL * 1.1 + 0.08, 0.12, 0.6);
+        o_color = vec4(c, smoothstep(key, key + 0.25, l) * u_g);
+    } else if (u_mode == 0) {
+        o_color = vec4(c, u_g);                                             // normal
+    } else if (u_mode == 3 || u_mode == 5) {
+        o_color = vec4(mix(vec3(1.0), c, u_g), 1.0);                        // multiply / darken
+    } else {
+        o_color = vec4(c * u_g * u_budget, 1.0);                            // add / screen / lighten
+    }
+}
+"#;
+
+#[derive(Clone, Copy)]
+pub struct LayerTarget {
+    pub tex: glow::NativeTexture,
+    pub fbo: glow::NativeFramebuffer,
+    pub w: i32,
+    pub h: i32,
+}
+
+pub struct Mixer {
+    gl: glow::Context,
+    prog: glow::NativeProgram,
+    vao: glow::NativeVertexArray,
+    _vbo: glow::NativeBuffer,
+    l_tex: Option<glow::NativeUniformLocation>,
+    l_g: Option<glow::NativeUniformLocation>,
+    l_mode: Option<glow::NativeUniformLocation>,
+    l_auto: Option<glow::NativeUniformLocation>,
+    l_budget: Option<glow::NativeUniformLocation>,
+    l_video: Option<glow::NativeUniformLocation>,
+    l_rd: Option<glow::NativeUniformLocation>,
+    l_map: Option<glow::NativeUniformLocation>,
+    l_mp: Option<glow::NativeUniformLocation>,
+    l_ab: Option<glow::NativeUniformLocation>,
+    rd: Option<crate::render::mapping::ReactionDiffusion>,
+    rd_failed: bool,
+    /// set when an optional feature could not start (logged by the caller)
+    pub last_error: Option<String>,
+    pub targets: Vec<LayerTarget>,
+}
+
+/// What the mixer needs to know about one layer this frame.
+#[derive(Clone, Copy)]
+pub struct LayerMix {
+    /// index of the layer's texture in `targets`
+    pub target: usize,
+    pub blend: i32,
+    pub opacity: f32,
+    pub auto_exposure: bool,
+    /// video clip: uses the video luma key (see FS)
+    pub video: bool,
+    /// mapping (render::mapping::MAP_*), its 1..6 detail and its clock
+    pub map: i32,
+    pub detail: i32,
+    pub map_time: f32,
+}
+
+/// Music for the mappings this frame.
+#[derive(Clone, Copy, Default)]
+pub struct MapAudio {
+    /// bass, mids, treble 0..1
+    pub bands: [f32; 3],
+    /// beat envelope 0..1
+    pub beat: f32,
+}
+
+impl Mixer {
+    /// # Safety
+    /// A GLES 3 context must be current.
+    pub unsafe fn new(gl: glow::Context) -> Result<Mixer, String> {
+        let vs = gl.create_shader(glow::VERTEX_SHADER)?;
+        gl.shader_source(vs, VS);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            return Err(gl.get_shader_info_log(vs));
+        }
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER)?;
+        let fs_src = format!("{FS_HEAD}{}{FS_MAIN}", crate::render::mapping::MAP_GLSL);
+        gl.shader_source(fs, &fs_src);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            return Err(gl.get_shader_info_log(fs));
+        }
+        let prog = gl.create_program()?;
+        gl.attach_shader(prog, vs);
+        gl.attach_shader(prog, fs);
+        gl.link_program(prog);
+        if !gl.get_program_link_status(prog) {
+            return Err(gl.get_program_info_log(prog));
+        }
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        let vao = gl.create_vertex_array()?;
+        let vbo = gl.create_buffer()?;
+        gl.bind_vertex_array(Some(vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        let quad: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let bytes = std::slice::from_raw_parts(quad.as_ptr() as *const u8, 32);
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+        gl.bind_vertex_array(None);
+        Ok(Mixer {
+            l_tex: gl.get_uniform_location(prog, "u_tex"),
+            l_g: gl.get_uniform_location(prog, "u_g"),
+            l_mode: gl.get_uniform_location(prog, "u_mode"),
+            l_auto: gl.get_uniform_location(prog, "u_auto"),
+            l_budget: gl.get_uniform_location(prog, "u_budget"),
+            l_video: gl.get_uniform_location(prog, "u_video"),
+            l_rd: gl.get_uniform_location(prog, "u_rd"),
+            l_map: gl.get_uniform_location(prog, "u_map"),
+            l_mp: gl.get_uniform_location(prog, "u_mp"),
+            l_ab: gl.get_uniform_location(prog, "u_ab"),
+            rd: None,
+            rd_failed: false,
+            last_error: None,
+            gl,
+            prog,
+            vao,
+            _vbo: vbo,
+            targets: Vec::new(),
+        })
+    }
+
+    /// Make sure target `i` exists with size `w` x `h`; returns it.
+    pub fn target(&mut self, i: usize, w: i32, h: i32) -> Result<LayerTarget, String> {
+        unsafe {
+            let gl = &self.gl;
+            while self.targets.len() <= i {
+                let tex = gl.create_texture()?;
+                let fbo = gl.create_framebuffer()?;
+                self.targets.push(LayerTarget { tex, fbo, w: 0, h: 0 });
+            }
+            let t = &mut self.targets[i];
+            if t.w != w || t.h != h {
+                gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                // mipmapped so the mixer can read the layer's average brightness cheaply
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), 0);
+                t.w = w;
+                t.h = h;
+            }
+            Ok(*t)
+        }
+    }
+
+    /// Composite the layers to the screen.
+    pub fn draw(&mut self, layers: &[LayerMix], screen_w: i32, screen_h: i32, audio: MapAudio) {
+        // reaction-diffusion only runs while some layer maps through it
+        if layers.iter().any(|l| l.map == 15) && !self.rd_failed {
+            if self.rd.is_none() {
+                match unsafe { crate::render::mapping::ReactionDiffusion::new(&self.gl, VS) } {
+                    Ok(r) => self.rd = Some(r),
+                    Err(e) => {
+                        self.last_error = Some(format!("reaction-diffusion unavailable: {e}"));
+                        self.rd_failed = true;
+                    }
+                }
+            }
+            if let Some(r) = self.rd.as_mut() {
+                unsafe { r.step(&self.gl, self.vao, audio.bands[0], audio.beat, 8) };
+            }
+        }
+        unsafe {
+            let gl = &self.gl;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.viewport(0, 0, screen_w, screen_h);
+            gl.use_program(Some(self.prog));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_sampler(0, None);
+            gl.uniform_1_i32(self.l_tex.as_ref(), 0);
+            gl.uniform_1_i32(self.l_rd.as_ref(), 1);
+            if let Some(r) = self.rd.as_ref() {
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(r.texture()));
+                gl.active_texture(glow::TEXTURE0);
+            }
+            gl.uniform_3_f32(self.l_ab.as_ref(), audio.bands[0], audio.bands[1], audio.bands[2]);
+            let aspect = screen_w.max(1) as f32 / screen_h.max(1) as f32;
+            let overlays = layers.len().saturating_sub(1).max(1) as f32;
+            gl.uniform_1_f32(self.l_budget.as_ref(), 1.0 / overlays.sqrt());
+            for (i, l) in layers.iter().enumerate() {
+                let Some(t) = self.targets.get(l.target) else { continue };
+                gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                gl.uniform_1_f32(self.l_auto.as_ref(), if i == 0 || !l.auto_exposure { 0.0 } else { 1.0 });
+                gl.uniform_1_i32(self.l_video.as_ref(), if i > 0 && l.video { 1 } else { 0 });
+                // reaction-diffusion unavailable on this GPU: use the warp mapping instead
+                let map = if l.map == 15 && self.rd.is_none() { 7 } else { l.map };
+                gl.uniform_1_i32(self.l_map.as_ref(), map.clamp(0, crate::render::mapping::MAP_COUNT - 1));
+                gl.uniform_4_f32(self.l_mp.as_ref(), l.detail.clamp(1, 6) as f32, l.map_time, audio.beat, aspect);
+                let g = l.opacity.clamp(0.0, 1.0);
+                if i == 0 {
+                    // base layer: opaque (opacity dims it towards black)
+                    gl.disable(glow::BLEND);
+                    gl.uniform_1_i32(self.l_mode.as_ref(), BLEND_ADD);
+                    gl.uniform_1_f32(self.l_g.as_ref(), g);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                    continue;
+                }
+                if g < 0.003 {
+                    continue;
+                }
+                gl.enable(glow::BLEND);
+                gl.blend_equation(glow::FUNC_ADD);
+                match l.blend {
+                    BLEND_ADD => gl.blend_func(glow::ONE, glow::ONE),
+                    BLEND_SCREEN => gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_COLOR),
+                    BLEND_MULTIPLY => gl.blend_func(glow::ZERO, glow::SRC_COLOR),
+                    BLEND_LIGHTEN => {
+                        gl.blend_equation(glow::MAX);
+                        gl.blend_func(glow::ONE, glow::ONE);
+                    }
+                    BLEND_DARKEN => {
+                        gl.blend_equation(glow::MIN);
+                        gl.blend_func(glow::ONE, glow::ONE);
+                    }
+                    BLEND_KEY => gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
+                    _ => gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
+                }
+                gl.uniform_1_i32(self.l_mode.as_ref(), l.blend.clamp(0, 6));
+                gl.uniform_1_f32(self.l_g.as_ref(), g);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.disable(glow::BLEND);
+            gl.bind_vertex_array(None);
+        }
+    }
+}

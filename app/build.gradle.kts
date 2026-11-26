@@ -9,6 +9,8 @@ val localProperties = Properties().also { props ->
     if (f.exists()) props.load(f.inputStream())
 }
 
+val rustNdkVersion = "28.2.13676358"
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -27,6 +29,8 @@ ksp {
 
 android {
     namespace = "chromahub.rhythm.app"
+    // NDK used by cargo-ndk for the Rust visualizer engine (and by AGP to strip it)
+    ndkVersion = rustNdkVersion
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -229,6 +233,44 @@ androidComponents {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Rust visualizer engine (native/rhythm-viz), built with cargo-ndk.
+// Requires: rustup targets for Android + `cargo install cargo-ndk`.
+// Limit ABIs for faster dev builds with -PrustAbis=arm64-v8a
+// ---------------------------------------------------------------------------
+val rustAbis: List<String> = (project.findProperty("rustAbis") as String?)
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+val rustJniDir = layout.buildDirectory.dir("rustJniLibs")
+val rustCrateDir = rootProject.file("native/rhythm-viz")
+val rustSdkDir: String? = localProperties.getProperty("sdk.dir")
+    ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+val rustNdkHome: String? = System.getenv("ANDROID_NDK_HOME") ?: rustSdkDir?.let { "$it/ndk/$rustNdkVersion" }
+val cargoBin: String = File(System.getProperty("user.home"), ".cargo/bin/cargo" + if (System.getProperty("os.name").startsWith("Windows")) ".exe" else "")
+    .takeIf { it.exists() }?.absolutePath ?: "cargo"
+
+val buildRustVisualizer by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds librhythm_viz.so for each ABI with cargo-ndk"
+    workingDir = rustCrateDir
+    val outDir = rustJniDir.get().asFile.absolutePath
+    commandLine(
+        buildList {
+            add(cargoBin); add("ndk")
+            rustAbis.forEach { add("-t"); add(it) }
+            add("-P"); add("26"); add("-o"); add(outDir); add("build"); add("--release")
+        }
+    )
+    if (rustNdkHome != null) environment("ANDROID_NDK_HOME", rustNdkHome)
+    inputs.dir(rustCrateDir.resolve("src"))
+    inputs.file(rustCrateDir.resolve("Cargo.toml"))
+    inputs.property("abis", rustAbis)
+    outputs.dir(rustJniDir)
+}
+
+android.sourceSets.getByName("main").jniLibs.srcDir(rustJniDir.get().asFile)
+tasks.named("preBuild") { dependsOn(buildRustVisualizer) }
 
 dependencies {
     constraints {

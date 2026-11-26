@@ -81,3 +81,6 @@
 -dontwarn java.awt.**
 -dontwarn javax.sound.**
 -dontwarn javax.swing.**
+# Rust visualizer engine (JNI): keep the bridge class and native method names
+-keep class chromahub.rhythm.app.visualizer.NativeVisualizer { *; }
+-keepclasseswithmembernames class * { native <methods>; }
