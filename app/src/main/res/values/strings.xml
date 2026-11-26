@@ -3513,4 +3513,15 @@
     <string name="search_index_rhythm_themes_blend_desc">Choose Full Palette or Tint Existing color blending</string>
     <string name="search_index_rhythm_themes_effects_title">Theme Visual Effects</string>
     <string name="search_index_rhythm_themes_effects_desc">Toggle ambient animations and reactive visual effects</string>
+
+    <!-- Visualizer -->
+    <string name="visualizer">Visualizer</string>
+    <string name="visualizer_menu_desc">MilkDrop-style visuals</string>
+    <string name="visualizer_reactive_artwork">Audio-reactive artwork</string>
+    <string name="visualizer_reactive_artwork_desc">Album art pulses and glows with the music</string>
+    <string name="visualizer_reactive_style">Reactive style</string>
+    <string name="visualizer_style_pulse">Pulse</string>
+    <string name="visualizer_style_aura">Spectrum aura</string>
+    <string name="visualizer_style_both">Pulse + spectrum aura</string>
+    <string name="visualizer_reactive_intensity">Reactive intensity</string>
 </resources>

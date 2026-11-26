@@ -682,7 +682,7 @@ class RhythmPlayerEngine(
                 val baseSink = createConfiguredSink(floatOutputPref)
                 val fallbackSink = if (floatOutputPref) createConfiguredSink(false) else null
 
-                return RhythmAudioSinkCoordinator(
+                val coordinator = RhythmAudioSinkCoordinator(
                     primarySink = baseSink,
                     fallbackSink = fallbackSink,
                     replayGainProcessor = replayGainProcessor,
@@ -691,6 +691,8 @@ class RhythmPlayerEngine(
                     },
                     onTelemetryChanged = { _pipelineTelemetry.value = it }
                 )
+                // Feeds decoded PCM + the playback clock to the visualizer (no-op unless one is visible)
+                return chromahub.rhythm.app.visualizer.VisualizerTapSink(coordinator)
             }
 
             override fun buildAudioRenderers(

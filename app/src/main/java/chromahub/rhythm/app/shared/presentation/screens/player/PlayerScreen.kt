@@ -707,6 +707,13 @@ fun PlayerScreen(
                         android.util.Log.e("PlayerScreen", "Failed to navigate to equalizer", e)
                     }
                 },
+                onVisualizer = {
+                    try {
+                        navController.navigate(Screen.Visualizer.route) { launchSingleTop = true }
+                    } catch (e: Exception) {
+                        android.util.Log.e("PlayerScreen", "Failed to navigate to visualizer", e)
+                    }
+                },
                 onSleepTimer = { showSleepTimerBottomSheet = true },
                 onLyricsEditor = { showLyricsEditorDialog = true },
                 onAlbum = {

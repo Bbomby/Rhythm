@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens.player
 
+import chromahub.rhythm.app.visualizer.audioPulse
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -336,6 +337,9 @@ fun ExpressivePlayerScreen(
     val playerAmbientBackdropIntensity by appSettings.playerAmbientBackdropIntensity.collectAsState()
     val playerAmbientInfiniteZoom by appSettings.playerAmbientInfiniteZoom.collectAsState()
     val agslFluidBackdropEnabled by appSettings.uiPrefs.agslFluidBackdropEnabled.collectAsState()
+    // Audio-reactive artwork (visualizer engine)
+    val (reactiveArtEnabled, reactiveArtStyle, reactiveArtIntensity) = chromahub.rhythm.app.visualizer.rememberReactiveArtworkPrefs()
+    val audioBands = chromahub.rhythm.app.visualizer.rememberAudioBands(enabled = reactiveArtEnabled, isPlaying = isPlaying)
     val playerAccentBackgroundEnabled by appSettings.playerAccentBackgroundEnabled.collectAsState()
     val playerArtworkColorIgnoreTheme by appSettings.playerArtworkColorIgnoreTheme.collectAsState()
     val playerMergeControlsToBottom by appSettings.playerMergeControlsToBottom.collectAsState()
@@ -1276,11 +1280,34 @@ fun ExpressivePlayerScreen(
                         modifier = modifier,
                         contentAlignment = Alignment.Center
                     ) {
+                        val artFraction = if (isSmall) 0.75f else if (isTablet && !isLandscapeTablet) 0.55f else if (isCompactHeight) 0.78f else 0.88f
+                        if (showAlbumArt && reactiveArtEnabled && reactiveArtStyle != chromahub.rhythm.app.visualizer.VisualizerSettings.ArtworkStyle.PULSE) {
+                            chromahub.rhythm.app.visualizer.AudioAura(
+                                bands = audioBands,
+                                color = if (showDarkBg) Color.White else MaterialTheme.colorScheme.primary,
+                                glowColor = MaterialTheme.colorScheme.primary,
+                                intensity = reactiveArtIntensity,
+                                modifier = Modifier
+                                    .padding(horizontal = if (isCompactWidth) 12.dp else 24.dp)
+                                    .fillMaxSize(artFraction)
+                                    .aspectRatio(1f)
+                                    .graphicsLayer {
+                                        scaleX = artworkScale
+                                        scaleY = artworkScale
+                                        translationX = artworkTranslationX
+                                    }
+                            )
+                        }
                         val gestureSurfaceModifier = if (showAlbumArt) {
                             Modifier
                                 .padding(horizontal = if (isCompactWidth) 12.dp else 24.dp)
-                                .fillMaxSize(if (isSmall) 0.75f else if (isTablet && !isLandscapeTablet) 0.55f else if (isCompactHeight) 0.78f else 0.88f)
+                                .fillMaxSize(artFraction)
                                 .aspectRatio(1f)
+                                .audioPulse(
+                                    audioBands,
+                                    reactiveArtIntensity,
+                                    enabled = reactiveArtEnabled && reactiveArtStyle != chromahub.rhythm.app.visualizer.VisualizerSettings.ArtworkStyle.AURA
+                                )
                                 .graphicsLayer {
                                     scaleX = artworkScale
                                     scaleY = artworkScale

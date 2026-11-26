@@ -185,6 +185,7 @@ import chromahub.rhythm.app.shared.presentation.components.dialogs.AutoEQSuggest
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
+import chromahub.rhythm.app.visualizer.audioPulse
 import chromahub.rhythm.app.shared.presentation.components.lyrics.LyricsEditorBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.lyrics.RhythmPlayerLyricsPanel
 import chromahub.rhythm.app.shared.presentation.components.player.CanvasArtworkPlayer
@@ -1557,6 +1558,7 @@ private fun MaterialPlayerControlAndToolSheets(
             onPlaybackSpeed = { uiState.showPlaybackSpeedDialog = true },
             onPlaybackPitch = { uiState.showPlaybackPitchDialog = true },
             onEqualizer = { navController.navigate(Screen.Equalizer.route) },
+            onVisualizer = { navController.navigate(Screen.Visualizer.route) { launchSingleTop = true } },
             onSleepTimer = { uiState.showSleepTimerBottomSheet = true },
             onLyricsEditor = { uiState.showLyricsEditorDialog = true },
             onAlbum = actions.openCurrentSongAlbum,
@@ -2661,11 +2663,20 @@ private fun MaterialPlayerArtworkOrLyricsStage(
                     label = "artworkTranslationX"
                 )
 
+                // Audio-reactive artwork (visualizer engine)
+                val (reactiveArtEnabled, reactiveArtStyle, reactiveArtIntensity) = chromahub.rhythm.app.visualizer.rememberReactiveArtworkPrefs()
+                val audioBands = chromahub.rhythm.app.visualizer.rememberAudioBands(enabled = reactiveArtEnabled, isPlaying = isPlaying)
+
                 Box(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .fillMaxHeight(if (metrics.isTwoPaneLandscape) 0.94f else if (metrics.isTablet) 0.80f else metrics.albumArtFraction)
                         .aspectRatio(1f)
+                        .audioPulse(
+                            audioBands,
+                            reactiveArtIntensity,
+                            enabled = reactiveArtEnabled && reactiveArtStyle != chromahub.rhythm.app.visualizer.VisualizerSettings.ArtworkStyle.AURA
+                        )
                         .graphicsLayer {
                             val currentSwipeProgress = (animatedSwipeOffsetProvider() / metrics.screenHeightPx).coerceIn(0f, 1f)
                             val combinedScale = 1f - currentSwipeProgress * 0.2f
@@ -2717,6 +2728,16 @@ private fun MaterialPlayerArtworkOrLyricsStage(
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    if (reactiveArtEnabled && !uiState.showLyricsView &&
+                        reactiveArtStyle != chromahub.rhythm.app.visualizer.VisualizerSettings.ArtworkStyle.PULSE
+                    ) {
+                        chromahub.rhythm.app.visualizer.AudioAura(
+                            bands = audioBands,
+                            color = MaterialTheme.colorScheme.primary,
+                            intensity = reactiveArtIntensity,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
                     AnimatedContent(
                         targetState = song,
                         contentKey = { it?.id },

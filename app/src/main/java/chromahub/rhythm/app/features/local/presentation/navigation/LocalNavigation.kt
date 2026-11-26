@@ -326,6 +326,7 @@ sealed class Screen(val route: String) {
     object RhythmStats : Screen("rhythm_stats")
     object ReRhythm : Screen("rerhythm")
     object Equalizer : Screen("equalizer")
+    object Visualizer : Screen("visualizer")
 }
 
 // Streaming detail/service routes hosted inside the unified navigation shell.
@@ -679,7 +680,8 @@ fun LocalNavigation(
             !isMiniPlayerDismissed &&
             currentRoute != Screen.Player.route &&
             currentRoute != Screen.Search.route &&
-            currentRoute != Screen.ReRhythm.route
+            currentRoute != Screen.ReRhythm.route &&
+            currentRoute != Screen.Visualizer.route
     val showNavBar = remember(currentRoute) {
         currentRoute == Screen.Home.route ||
             isLibraryRoute ||
@@ -2510,6 +2512,18 @@ private fun LocalNavigationContent(
                     SlideUpCornerWrapper {
                         EqualizerScreen(navController = navController, viewModel = viewModel)
                     }
+                }
+
+                composable(
+                    route = Screen.Visualizer.route,
+                    enterTransition = { fadeIn(animationSpec = tween(350)) },
+                    exitTransition = { fadeOut(animationSpec = tween(250)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(250)) }
+                ) {
+                    chromahub.rhythm.app.visualizer.VisualizerScreen(
+                        musicViewModel = viewModel,
+                        onBack = { navController.popBackStack() }
+                    )
                 }
 
                 composable(

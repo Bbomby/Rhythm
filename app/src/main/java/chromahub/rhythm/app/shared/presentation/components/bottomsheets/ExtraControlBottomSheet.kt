@@ -127,6 +127,7 @@ fun ExtraControlBottomSheet(
     onPlaybackSpeed: () -> Unit,
     onPlaybackPitch: () -> Unit = {},
     onEqualizer: () -> Unit,
+    onVisualizer: (() -> Unit)? = null,
     onSleepTimer: () -> Unit,
     onLyricsEditor: () -> Unit,
     onAlbum: () -> Unit = {},
@@ -255,6 +256,20 @@ fun ExtraControlBottomSheet(
                 onClick = {
                     HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
                     dismissAndDo { onEqualizer() }
+                }
+            ))
+        }
+
+        if (onVisualizer != null && "VISUALIZER" !in visibleChips) {
+            add(ControlAction(
+                icon = MaterialSymbolIcon("auto_awesome", filled = true),
+                label = context.getString(R.string.visualizer),
+                description = context.getString(R.string.visualizer_menu_desc),
+                containerColor = secondary,
+                iconColor = onSecondary,
+                onClick = {
+                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                    dismissAndDo { onVisualizer() }
                 }
             ))
         }

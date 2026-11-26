@@ -506,6 +506,71 @@ fun PlayerCustomizationSettingsScreen(onBackClick: () -> Unit) {
             }
 
             item {
+                val vizSettings = remember { chromahub.rhythm.app.visualizer.VisualizerSettings.get(context) }
+                val reactiveArt by vizSettings.reactiveArtwork.collectAsState()
+                val reactiveStyle by vizSettings.artworkStyle.collectAsState()
+                val reactiveIntensity by vizSettings.intensity.collectAsState()
+                val styleLabel = when (reactiveStyle) {
+                    "PULSE" -> context.getString(R.string.visualizer_style_pulse)
+                    "AURA" -> context.getString(R.string.visualizer_style_aura)
+                    else -> context.getString(R.string.visualizer_style_both)
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(
+                    text = context.getString(R.string.visualizer),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+                Material3SettingsGroup(
+                    items = listOf(
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("graphic_eq"),
+                                title = context.getString(R.string.visualizer_reactive_artwork),
+                                description = context.getString(R.string.visualizer_reactive_artwork_desc),
+                                toggleState = reactiveArt,
+                                onToggleChange = { vizSettings.setReactiveArtwork(it) }
+                            )
+                        ),
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("blur_circular"),
+                                title = context.getString(R.string.visualizer_reactive_style),
+                                description = styleLabel,
+                                onClick = {
+                                    val styles = chromahub.rhythm.app.visualizer.VisualizerSettings.ArtworkStyle.entries
+                                    val cur = styles.indexOfFirst { it.name == reactiveStyle }.coerceAtLeast(0)
+                                    vizSettings.setArtworkStyle(styles[(cur + 1) % styles.size])
+                                },
+                                enabled = reactiveArt
+                            )
+                        ),
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("equalizer"),
+                                title = context.getString(R.string.visualizer_reactive_intensity),
+                                description = context.getString(R.string.settings_value_percent, (reactiveIntensity * 100).toInt()),
+                                onClick = {
+                                    val steps = listOf(0.3f, 0.5f, 0.7f, 1.0f)
+                                    val cur = steps.indexOfFirst { kotlin.math.abs(it - reactiveIntensity) < 0.05f }
+                                    vizSettings.setIntensity(steps[(cur + 1) % steps.size])
+                                },
+                                enabled = reactiveArt
+                            )
+                        )
+                    ),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                )
+            }
+
+            item {
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
                     text = context.getString(R.string.settings_layout_options),
