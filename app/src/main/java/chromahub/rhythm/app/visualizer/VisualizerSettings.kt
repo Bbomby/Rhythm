@@ -58,10 +58,24 @@ class VisualizerSettings private constructor(context: Context) {
     val showArtOverlay: StateFlow<Boolean> = _showArtOverlay.asStateFlow()
     fun setShowArtOverlay(v: Boolean) = put(_showArtOverlay, v) { putBoolean(K_ART_OVERLAY, v) }
 
+    /** Audio-reactive chromatic aberration over the whole player UI (Android 13+). */
+    private val _playerChromatic = bool(K_CHROMA, false)
+    val playerChromatic: StateFlow<Boolean> = _playerChromatic.asStateFlow()
+    fun setPlayerChromatic(v: Boolean) = put(_playerChromatic, v) { putBoolean(K_CHROMA, v) }
+
+    /** Chromatic aberration over the fullscreen visualizer too (rendered in the native mixer). */
+    private val _visualizerChromatic = bool(K_VIZ_CHROMA, true)
+    val visualizerChromatic: StateFlow<Boolean> = _visualizerChromatic.asStateFlow()
+    fun setVisualizerChromatic(v: Boolean) = put(_visualizerChromatic, v) { putBoolean(K_VIZ_CHROMA, v) }
+
     /** Thin always-visible progress line + seek bar in the visualizer controls. */
     private val _showProgress = bool(K_PROGRESS, true)
     val showProgress: StateFlow<Boolean> = _showProgress.asStateFlow()
     fun setShowProgress(v: Boolean) = put(_showProgress, v) { putBoolean(K_PROGRESS, v) }
+
+    private val _chromaticIntensity = float(K_CHROMA_INT, 0.5f * CHROMA_MAX_UI)
+    val chromaticIntensity: StateFlow<Float> = _chromaticIntensity.asStateFlow()
+    fun setChromaticIntensity(v: Float) = put(_chromaticIntensity, v.coerceIn(0f, 1.5f)) { putFloat(K_CHROMA_INT, v.coerceIn(0f, 1.5f)) }
 
     /** How auto-change is timed: TIMER (every N seconds), PHRASE (every N 4-bar phrases), SECTION (on song section changes). */
     enum class ChangeMode { TIMER, PHRASE, SECTION }
@@ -84,6 +98,33 @@ class VisualizerSettings private constructor(context: Context) {
     private val _classicStyle = int(K_CLASSIC_STYLE, 0)
     val classicStyle: StateFlow<Int> = _classicStyle.asStateFlow()
     fun setClassicStyle(v: Int) = put(_classicStyle, v) { putInt(K_CLASSIC_STYLE, v) }
+
+    /** Visualizer chromatic aberration strength (separate from the player effect), 0..2. */
+    private val _vizChromaIntensity = float(K_VIZ_CHROMA_INT, 0.5f * CHROMA_MAX_VIZ)
+    val vizChromaIntensity: StateFlow<Float> = _vizChromaIntensity.asStateFlow()
+    fun setVizChromaIntensity(v: Float) = put(_vizChromaIntensity, v.coerceIn(0f, 2f)) { putFloat(K_VIZ_CHROMA_INT, v.coerceIn(0f, 2f)) }
+
+    /**
+     * One chromatic-aberration strength for the whole app (UI) and the visualizer, as a fraction
+     * of the maximum (default 50%). The UI and visualizer intensities are derived from it.
+     */
+    private val _uiChromaStrength = float(K_CHROMA_STRENGTH_UI, prefs.getFloat(K_CHROMA_STRENGTH, 0.5f))
+    val uiChromaStrength: StateFlow<Float> = _uiChromaStrength.asStateFlow()
+    /** App UI strength (share of max); drives the RenderEffect intensity. */
+    fun setUiChromaStrength(v: Float) {
+        val f = v.coerceIn(0f, 1f)
+        put(_uiChromaStrength, f) { putFloat(K_CHROMA_STRENGTH_UI, f) }
+        setChromaticIntensity(f * CHROMA_MAX_UI)
+    }
+
+    private val _vizChromaStrength = float(K_CHROMA_STRENGTH_VIZ, prefs.getFloat(K_CHROMA_STRENGTH, 0.5f))
+    val vizChromaStrength: StateFlow<Float> = _vizChromaStrength.asStateFlow()
+    /** Visualizer strength (share of max); drives the native chromatic pass. */
+    fun setVizChromaStrength(v: Float) {
+        val f = v.coerceIn(0f, 1f)
+        put(_vizChromaStrength, f) { putFloat(K_CHROMA_STRENGTH_VIZ, f) }
+        setVizChromaIntensity(f * CHROMA_MAX_VIZ)
+    }
 
     /** Touchless mode: songs without a saved scene get a generated one (see SceneSeeder). */
     private val _autoScenes = bool(K_AUTO_SCENES, true)
@@ -115,6 +156,13 @@ class VisualizerSettings private constructor(context: Context) {
         private const val K_ART_OVERLAY = "art_overlay"
         private const val K_LAST = "last_preset"
         private const val K_AUTO_SCENES = "auto_scenes"
+        private const val K_VIZ_CHROMA_INT = "visualizer_chromatic_intensity"
+        private const val K_CHROMA_STRENGTH = "chromatic_strength"
+        private const val K_CHROMA_STRENGTH_UI = "chromatic_strength_ui"
+        private const val K_CHROMA_STRENGTH_VIZ = "chromatic_strength_viz"
+        /** maximum UI (RenderEffect) and visualizer (native) intensities */
+        const val CHROMA_MAX_UI = 1.5f
+        const val CHROMA_MAX_VIZ = 2.0f
         private const val K_AUTO_VIDEOS = "auto_videos"
         private const val K_MODE = "mode"
         private const val K_CLASSIC_STYLE = "classic_style"
@@ -123,7 +171,10 @@ class VisualizerSettings private constructor(context: Context) {
         val CLASSIC_STYLES = listOf("Bars", "LED bars", "Scope", "Dual scope", "Radial", "Waterfall", "Meters", "Starfield", "Plasma", "Aurora")
         private const val K_CHANGE_MODE = "change_mode"
         private const val K_PHRASES = "phrases_per_change"
+        private const val K_CHROMA = "player_chromatic"
+        private const val K_VIZ_CHROMA = "visualizer_chromatic"
         private const val K_PROGRESS = "visualizer_progress"
+        private const val K_CHROMA_INT = "player_chromatic_intensity"
 
         @Volatile private var instance: VisualizerSettings? = null
         fun get(context: Context): VisualizerSettings =

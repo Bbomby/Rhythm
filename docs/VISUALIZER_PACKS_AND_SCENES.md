@@ -272,6 +272,16 @@ Video clips are measured from three frames when first used; Pixabay clips also k
 
 ---
 
+## Chromatic aberration
+
+A red/green/blue split that follows the music (red bass, green mids, blue treble) across the whole
+app and the visualizer, each with its own strength: **⚙ → App UI** and **⚙ → Visualizer** in the
+visualizer (App UI is also under **Settings → Player customisation → Aberration intensity**).
+Both default to 50%. The UI part needs
+Android 13 or newer; the visualizer part works everywhere.
+
+---
+
 ## Song sections and auto-change
 
 Rhythm analyses each song's tempo, beats and 4-bar phrases, and labels sections as intro, build,

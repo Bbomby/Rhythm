@@ -202,6 +202,10 @@ class VisualizerGLView(context: Context, private val handle: Long) : GLSurfaceVi
         queueEvent { NativeVisualizer.nativeSetLayerVisible(handle, layer, visible) }
     }
 
+    fun setChromatic(intensity: Float) {
+        queueEvent { NativeVisualizer.nativeSetChromatic(handle, intensity) }
+    }
+
     fun setAlbumArt(bitmap: Bitmap?) {
         if (bitmap == null) return
         val bmp = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)

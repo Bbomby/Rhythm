@@ -93,7 +93,7 @@ fun rememberAudioBands(enabled: Boolean, isPlaying: Boolean): AudioBands {
 
 /**
  * One native analysis per display frame, shared by every effect on screen
- * (artwork aura, pulse...), so their smoothing stays consistent.
+ * (artwork aura, pulse, chromatic aberration...), so their smoothing stays consistent.
  */
 internal object UiBandsCache {
     private var lastNs = -1L

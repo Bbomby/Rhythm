@@ -128,6 +128,8 @@ fun ExtraControlBottomSheet(
     onPlaybackPitch: () -> Unit = {},
     onEqualizer: () -> Unit,
     onVisualizer: (() -> Unit)? = null,
+    chromaticEnabled: Boolean = false,
+    onToggleChromatic: (() -> Unit)? = null,
     onSleepTimer: () -> Unit,
     onLyricsEditor: () -> Unit,
     onAlbum: () -> Unit = {},
@@ -256,6 +258,20 @@ fun ExtraControlBottomSheet(
                 onClick = {
                     HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
                     dismissAndDo { onEqualizer() }
+                }
+            ))
+        }
+
+        if (onToggleChromatic != null && "VISUALIZER" !in visibleChips) {
+            add(ControlAction(
+                icon = MaterialSymbolIcon("blur_on", filled = true),
+                label = context.getString(R.string.visualizer_chromatic),
+                description = if (chromaticEnabled) context.getString(R.string.status_enabled) else context.getString(R.string.status_disabled),
+                containerColor = if (chromaticEnabled) tertiary else secondary,
+                iconColor = if (chromaticEnabled) onTertiary else onSecondary,
+                onClick = {
+                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                    dismissAndDo { onToggleChromatic() }
                 }
             ))
         }

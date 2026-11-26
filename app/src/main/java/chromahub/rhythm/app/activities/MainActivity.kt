@@ -102,6 +102,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.text.font.FontWeight
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
+import chromahub.rhythm.app.visualizer.audioChromaticAberration
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -252,8 +253,16 @@ class MainActivity : AppCompatActivity() {
                 dynamicThemeBlendMode = rhythmThemesBlendMode,
                 dynamicThemeEffectsEnabled = rhythmThemesEffectsEnabled && !batterySaverEnabled
             ) {
+                // audio-reactive chromatic aberration over the whole app UI (Android 13+)
+                val vizSettings = remember { chromahub.rhythm.app.visualizer.VisualizerSettings.get(this@MainActivity) }
+                val chromaOn by vizSettings.playerChromatic.collectAsState()
+                val chromaIntensity by vizSettings.chromaticIntensity.collectAsState()
+                val playingNow by musicViewModel.isPlaying.collectAsState()
+                val chromaBands = chromahub.rhythm.app.visualizer.rememberAudioBands(enabled = chromaOn, isPlaying = playingNow)
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .audioChromaticAberration(chromaBands, chromaIntensity, chromaOn),
                     color = MaterialTheme.colorScheme.background
                 ) {
                     // Show the initialization loader first, then transition to the app

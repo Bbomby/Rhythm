@@ -510,6 +510,9 @@ fun PlayerCustomizationSettingsScreen(onBackClick: () -> Unit) {
                 val reactiveArt by vizSettings.reactiveArtwork.collectAsState()
                 val reactiveStyle by vizSettings.artworkStyle.collectAsState()
                 val reactiveIntensity by vizSettings.intensity.collectAsState()
+                val chromaticOn by vizSettings.playerChromatic.collectAsState()
+                val chromaticIntensity by vizSettings.chromaticIntensity.collectAsState()
+                val chromaStrength by vizSettings.uiChromaStrength.collectAsState()
                 val styleLabel = when (reactiveStyle) {
                     "PULSE" -> context.getString(R.string.visualizer_style_pulse)
                     "AURA" -> context.getString(R.string.visualizer_style_aura)
@@ -563,6 +566,36 @@ fun PlayerCustomizationSettingsScreen(onBackClick: () -> Unit) {
                                     vizSettings.setIntensity(steps[(cur + 1) % steps.size])
                                 },
                                 enabled = reactiveArt
+                            )
+                        ),
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("blur_on"),
+                                title = context.getString(R.string.visualizer_chromatic),
+                                description = context.getString(
+                                    if (android.os.Build.VERSION.SDK_INT >= 33) R.string.visualizer_chromatic_desc else R.string.visualizer_chromatic_unsupported
+                                ),
+                                toggleState = chromaticOn,
+                                onToggleChange = { vizSettings.setPlayerChromatic(it) },
+                                enabled = android.os.Build.VERSION.SDK_INT >= 33
+                            )
+                        ),
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("tune"),
+                                title = context.getString(R.string.visualizer_chromatic_intensity),
+                                description = context.getString(R.string.settings_value_percent, (chromaStrength * 100).toInt()),
+                                onClick = {
+                                    // app UI strength as a share of the maximum (the visualizer has its own slider)
+                                    val steps = listOf(0.25f, 0.5f, 0.75f, 0.9f, 1.0f)
+                                    val cur = steps.indexOfFirst { kotlin.math.abs(it - chromaStrength) < 0.03f }
+                                    vizSettings.setUiChromaStrength(steps[(cur + 1) % steps.size])
+                                },
+                                enabled = chromaticOn
                             )
                         )
                     ),

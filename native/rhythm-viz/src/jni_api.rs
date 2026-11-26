@@ -142,6 +142,9 @@ struct State {
     fps: f32,
     pending_art: Option<(Vec<u8>, i32, i32)>,
     log: Vec<String>,
+    /// visualizer chromatic aberration intensity (0 = off) and smoothed per-channel amounts
+    chroma: f32,
+    chroma_amp: [f32; 3],
     time: f32,
     classic_audio: crate::render::classic::ClassicAudio,
     palette: [[f32; 3]; 2],
@@ -349,6 +352,8 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         fps: 60.0,
         pending_art: None,
         log: Vec::new(),
+        chroma: 0.0,
+        chroma_amp: [0.0; 3],
         time: 0.0,
         classic_audio: crate::render::classic::ClassicAudio::new(),
         palette: [[0.55, 0.65, 1.0], [1.0, 0.45, 0.8]],
@@ -634,7 +639,19 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         let n = s.layers.len();
         let (sw, sh) = s.screen;
         s.time += dt;
-        let use_mixer = n > 1 || s.layers.first().map(|l| l.fx != 0).unwrap_or(false);
+        // chromatic jitter per channel from the music (bass -> red, mids -> green, treble -> blue)
+        let use_chroma = s.chroma > 0.001 && s.mixer.is_some();
+        if use_chroma {
+            let scale = s.chroma * (sw.abs().max(sh) as f32 / 1000.0).max(1.0);
+            // a slight constant split so it is always visible, plus a per-band kick on hits
+            let shape = |rel: f32, p: f32, base: f32, k: f32| (base + ((rel - 0.8) / 1.0).clamp(0.0, 1.5).powf(p) * k) * scale;
+            let target = [shape(frame.imm_rel[0], 1.5, 1.0, 7.0), shape(frame.imm_rel[1], 1.4, 0.6, 4.0), shape(frame.imm_rel[2], 1.3, 0.8, 6.0)];
+            for c in 0..3 {
+                let k = if target[c] > s.chroma_amp[c] { 0.55 } else { 0.12 };
+                s.chroma_amp[c] += (target[c] - s.chroma_amp[c]) * k;
+            }
+        }
+        let use_mixer = n > 1 || use_chroma || s.layers.first().map(|l| l.fx != 0).unwrap_or(false);
         let mut mix: Vec<crate::render::mixer::LayerMix> = Vec::with_capacity(n);
         if s.layers.iter().any(|l| l.kind == 1 || l.fx != 0) {
             s.classic_audio.update(&frame, dt);
@@ -720,10 +737,11 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
             }
         }
         if use_mixer {
+            let chroma = if use_chroma { Some([s.chroma_amp[0], s.chroma_amp[1], s.chroma_amp[2], s.time]) } else { None };
             if let Some(m) = s.mixer.as_mut() {
                 let lv = s.classic_audio.lvl;
                 let audio = crate::render::mixer::MapAudio { bands: [lv[0], lv[1], lv[2]], beat: s.beat_env };
-                m.draw(&mix, sw.abs(), sh, audio);
+                m.draw(&mix, sw.abs(), sh, chroma, audio);
                 if let Some(e) = m.last_error.take() {
                     log::warn!("{e}");
                 }
@@ -855,6 +873,12 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
             l.visible = visible != JNI_FALSE;
         }
     });
+}
+
+/// Chromatic aberration over the visualizer: intensity 0 = off.
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetChromatic(_env: JNIEnv, _c: JClass, h: jlong, intensity: jfloat) {
+    with(h, |s| s.chroma = intensity.clamp(0.0, 2.0));
 }
 
 /// Layer kind: 0 MilkDrop preset, 1 classic style (`style` index), 2 video.

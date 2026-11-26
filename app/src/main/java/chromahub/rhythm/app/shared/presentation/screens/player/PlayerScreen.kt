@@ -245,7 +245,12 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // audio-reactive chromatic aberration is applied app-wide in MainActivity; the menu toggles it
+    val vizSettings = remember { chromahub.rhythm.app.visualizer.VisualizerSettings.get(context) }
+    val chromaticOn by vizSettings.playerChromatic.collectAsState()
+    Box(
+        modifier = Modifier.fillMaxSize()
+    ) {
         if (playerThemeId != "MATERIAL") {
         val haptic = LocalHapticFeedback.current
         val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
@@ -707,6 +712,8 @@ fun PlayerScreen(
                         android.util.Log.e("PlayerScreen", "Failed to navigate to equalizer", e)
                     }
                 },
+                chromaticEnabled = chromaticOn,
+                onToggleChromatic = { vizSettings.setPlayerChromatic(!chromaticOn) },
                 onVisualizer = {
                     try {
                         navController.navigate(Screen.Visualizer.route) { launchSingleTop = true }

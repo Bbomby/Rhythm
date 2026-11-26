@@ -1559,6 +1559,11 @@ private fun MaterialPlayerControlAndToolSheets(
             onPlaybackPitch = { uiState.showPlaybackPitchDialog = true },
             onEqualizer = { navController.navigate(Screen.Equalizer.route) },
             onVisualizer = { navController.navigate(Screen.Visualizer.route) { launchSingleTop = true } },
+            chromaticEnabled = chromahub.rhythm.app.visualizer.VisualizerSettings.get(LocalContext.current).playerChromatic.collectAsState().value,
+            onToggleChromatic = {
+                val vs = chromahub.rhythm.app.visualizer.VisualizerSettings.get(context)
+                vs.setPlayerChromatic(!vs.playerChromatic.value)
+            },
             onSleepTimer = { uiState.showSleepTimerBottomSheet = true },
             onLyricsEditor = { uiState.showLyricsEditorDialog = true },
             onAlbum = actions.openCurrentSongAlbum,

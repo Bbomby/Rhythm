@@ -119,6 +119,8 @@ fun VisualizerScreen(musicViewModel: MusicViewModel, onBack: () -> Unit) {
     val progress by musicViewModel.progress.collectAsState()
     val durationMs by musicViewModel.duration.collectAsState()
     val showProgress by settings.showProgress.collectAsState()
+    val vizChromatic by settings.visualizerChromatic.collectAsState()
+    val chromaIntensity by settings.vizChromaIntensity.collectAsState()
     val mode by settings.mode.collectAsState()
     val classicStyle by settings.classicStyle.collectAsState()
     // Flow mode: motion / waves / colours preset ids, swapped one at a time
@@ -198,6 +200,7 @@ fun VisualizerScreen(musicViewModel: MusicViewModel, onBack: () -> Unit) {
 
     LaunchedEffect(quality) { NativeVisualizer.nativeSetOptions(handle, quality, 2.0f, cycleSeconds.toFloat().coerceAtLeast(1f)) }
     LaunchedEffect(fpsCap, glView) { glView?.fpsCap = fpsCap }
+    LaunchedEffect(vizChromatic, chromaIntensity, glView) { glView?.setChromatic(if (vizChromatic) chromaIntensity else 0f) }
 
     fun load(i: Int) {
         val list = presets
@@ -836,6 +839,7 @@ private fun VisualizerSettingsSheet(
     val showProgressSetting by settings.showProgress.collectAsState()
     val autoScenesSetting by settings.autoScenes.collectAsState()
     val autoVideosSetting by settings.autoVideos.collectAsState()
+    val vizChromaticSetting by settings.visualizerChromatic.collectAsState()
     val changeMode by settings.changeMode.collectAsState()
     val phrasesPerChange by settings.phrasesPerChange.collectAsState()
     val vizMode by settings.mode.collectAsState()
@@ -941,6 +945,21 @@ private fun VisualizerSettingsSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Album art overlay", Modifier.weight(1f))
                 Switch(checked = showArt, onCheckedChange = { settings.setShowArtOverlay(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Chromatic aberration")
+                    Text("Colour channels jitter with bass / mids / treble", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = vizChromaticSetting, onCheckedChange = { settings.setVisualizerChromatic(it) })
+            }
+            if (vizChromaticSetting) {
+                val uiStrength by settings.uiChromaStrength.collectAsState()
+                val vizStrength by settings.vizChromaStrength.collectAsState()
+                Text("App UI ${(uiStrength * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                VizSlider(value = uiStrength, onValueChange = { settings.setUiChromaStrength(it) })
+                Text("Visualizer ${(vizStrength * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                VizSlider(value = vizStrength, onValueChange = { settings.setVizChromaStrength(it) })
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

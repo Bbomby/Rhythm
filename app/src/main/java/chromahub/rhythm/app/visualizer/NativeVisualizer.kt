@@ -76,6 +76,8 @@ object NativeVisualizer {
     /** Show/hide a layer with a short fade (hidden layers are not rendered). */
     @JvmStatic external fun nativeSetLayerVisible(handle: Long, layer: Int, visible: Boolean)
 
+    /** Chromatic aberration over the visualizer (per-band jitter, no glitch); 0 = off. */
+    @JvmStatic external fun nativeSetChromatic(handle: Long, intensity: Float)
 
     /** kind: 0 MilkDrop preset, 1 classic style, 2 video. */
     @JvmStatic external fun nativeSetLayerKind(handle: Long, layer: Int, kind: Int, style: Int)

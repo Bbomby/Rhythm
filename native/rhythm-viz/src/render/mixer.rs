@@ -77,6 +77,30 @@ void main() {
 }
 "#;
 
+/// Final chromatic-aberration pass: each colour channel jitters with its own band
+/// (red = bass, green = mids, blue = treble). No glitch effects.
+const CA_FS: &str = r#"#version 300 es
+precision mediump float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform vec3 u_amp;   // pixel displacement r, g, b
+uniform vec2 u_px;    // 1 / target size
+uniform float u_time;
+out vec4 o_color;
+void main() {
+    vec2 d = v_uv - 0.5;
+    float len = length(d);
+    vec2 dir = len > 0.0001 ? d / len : vec2(1.0, 0.0);
+    vec2 perp = vec2(-dir.y, dir.x);
+    float edge = 0.4 + len * 2.2;
+    vec2 sway = vec2(cos(u_time * 1.7), sin(u_time * 1.3)) * 0.35;
+    float r = texture(u_tex, v_uv + (dir * edge + sway) * u_amp.x * u_px).r;
+    float g = texture(u_tex, v_uv + perp * edge * u_amp.y * u_px).g;
+    float b = texture(u_tex, v_uv - (dir * edge - sway) * u_amp.z * u_px).b;
+    o_color = vec4(r, g, b, 1.0);
+}
+"#;
+
 #[derive(Clone, Copy)]
 pub struct LayerTarget {
     pub tex: glow::NativeTexture,
@@ -105,6 +129,12 @@ pub struct Mixer {
     /// set when an optional feature could not start (logged by the caller)
     pub last_error: Option<String>,
     pub targets: Vec<LayerTarget>,
+    ca_prog: glow::NativeProgram,
+    ca_tex: Option<glow::NativeUniformLocation>,
+    ca_amp: Option<glow::NativeUniformLocation>,
+    ca_px: Option<glow::NativeUniformLocation>,
+    ca_time: Option<glow::NativeUniformLocation>,
+    post: Option<LayerTarget>,
 }
 
 /// What the mixer needs to know about one layer this frame.
@@ -156,6 +186,21 @@ impl Mixer {
         if !gl.get_program_link_status(prog) {
             return Err(gl.get_program_info_log(prog));
         }
+        // chromatic aberration program (shares the vertex shader)
+        let cfs = gl.create_shader(glow::FRAGMENT_SHADER)?;
+        gl.shader_source(cfs, CA_FS);
+        gl.compile_shader(cfs);
+        if !gl.get_shader_compile_status(cfs) {
+            return Err(gl.get_shader_info_log(cfs));
+        }
+        let ca_prog = gl.create_program()?;
+        gl.attach_shader(ca_prog, vs);
+        gl.attach_shader(ca_prog, cfs);
+        gl.link_program(ca_prog);
+        if !gl.get_program_link_status(ca_prog) {
+            return Err(gl.get_program_info_log(ca_prog));
+        }
+        gl.delete_shader(cfs);
         gl.delete_shader(vs);
         gl.delete_shader(fs);
         let vao = gl.create_vertex_array()?;
@@ -182,6 +227,12 @@ impl Mixer {
             rd: None,
             rd_failed: false,
             last_error: None,
+            ca_tex: gl.get_uniform_location(ca_prog, "u_tex"),
+            ca_amp: gl.get_uniform_location(ca_prog, "u_amp"),
+            ca_px: gl.get_uniform_location(ca_prog, "u_px"),
+            ca_time: gl.get_uniform_location(ca_prog, "u_time"),
+            ca_prog,
+            post: None,
             gl,
             prog,
             vao,
@@ -217,8 +268,35 @@ impl Mixer {
         }
     }
 
-    /// Composite the layers to the screen.
-    pub fn draw(&mut self, layers: &[LayerMix], screen_w: i32, screen_h: i32, audio: MapAudio) {
+    fn ensure_post(&mut self, w: i32, h: i32) -> Option<LayerTarget> {
+        if let Some(p) = self.post {
+            if p.w == w && p.h == h {
+                return Some(p);
+            }
+        }
+        unsafe {
+            let gl = &self.gl;
+            let (tex, fbo) = match self.post {
+                Some(t) => (t.tex, t.fbo),
+                None => (gl.create_texture().ok()?, gl.create_framebuffer().ok()?),
+            };
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+            self.post = Some(LayerTarget { tex, fbo, w, h });
+        }
+        self.post
+    }
+
+    /// Composite the layers to the screen. With `chroma` = Some([amp_r, amp_g, amp_b, time])
+    /// the stack is composited off-screen first and finished with the chromatic pass.
+    pub fn draw(&mut self, layers: &[LayerMix], screen_w: i32, screen_h: i32, chroma: Option<[f32; 4]>, audio: MapAudio) {
+        let post = if chroma.is_some() { self.ensure_post(screen_w, screen_h) } else { None };
         // reaction-diffusion only runs while some layer maps through it
         if layers.iter().any(|l| l.map == 15) && !self.rd_failed {
             if self.rd.is_none() {
@@ -236,7 +314,7 @@ impl Mixer {
         }
         unsafe {
             let gl = &self.gl;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, post.map(|p| p.fbo));
             gl.viewport(0, 0, screen_w, screen_h);
             gl.use_program(Some(self.prog));
             gl.bind_vertex_array(Some(self.vao));
@@ -298,6 +376,18 @@ impl Mixer {
             }
             gl.blend_equation(glow::FUNC_ADD);
             gl.disable(glow::BLEND);
+            if let (Some(p), Some(c)) = (post, chroma) {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.viewport(0, 0, screen_w, screen_h);
+                gl.use_program(Some(self.ca_prog));
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(p.tex));
+                gl.uniform_1_i32(self.ca_tex.as_ref(), 0);
+                gl.uniform_3_f32(self.ca_amp.as_ref(), c[0], c[1], c[2]);
+                gl.uniform_2_f32(self.ca_px.as_ref(), 1.0 / screen_w.max(1) as f32, 1.0 / screen_h.max(1) as f32);
+                gl.uniform_1_f32(self.ca_time.as_ref(), c[3]);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
             gl.bind_vertex_array(None);
         }
     }

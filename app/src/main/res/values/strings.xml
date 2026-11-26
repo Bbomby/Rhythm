@@ -3524,4 +3524,8 @@
     <string name="visualizer_style_aura">Spectrum aura</string>
     <string name="visualizer_style_both">Pulse + spectrum aura</string>
     <string name="visualizer_reactive_intensity">Reactive intensity</string>
+    <string name="visualizer_chromatic">Chromatic aberration</string>
+    <string name="visualizer_chromatic_desc">RGB split across the whole app and the visualizer: red follows bass, green mids, blue treble</string>
+    <string name="visualizer_chromatic_unsupported">Requires Android 13 or newer</string>
+    <string name="visualizer_chromatic_intensity">Aberration intensity</string>
 </resources>
