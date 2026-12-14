@@ -1,0 +1,446 @@
+/*
+ * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+package chromahub.rhythm.app.autodj
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import chromahub.rhythm.app.R
+import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
+import chromahub.rhythm.app.shared.data.model.Playlist
+import chromahub.rhythm.app.shared.data.model.Song
+import chromahub.rhythm.app.shared.presentation.components.common.FixedHeaderScreen
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonType
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmDetailActionButtonFullWidth
+import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
+import chromahub.rhythm.app.visualizer.NativeVisualizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+import kotlin.math.roundToInt
+
+/** Marks "the whole library" in the source picker. */
+private const val SOURCE_LIBRARY = ""
+
+/**
+ * Auto DJ: pick where the songs come from and how the set should feel, generate a mix that is
+ * ordered by tempo, key and energy, then play it with phrase-aligned blends or save it as a playlist.
+ */
+@Composable
+fun AutoDjScreen(
+    musicViewModel: MusicViewModel,
+    /** Songs and playlists to pick from: local, streaming or both, as the library shows them. */
+    library: List<Song>,
+    playlists: List<Playlist>,
+    initialPlaylistId: String?,
+    /** A playlist was picked as the source; streaming playlists load their songs on demand. */
+    onSourceSelected: (playlistId: String) -> Unit,
+    /** Plays the mix in order. The blends are already registered with [AutoDjSession]. */
+    onPlayMix: (List<Song>) -> Unit,
+    onSaveMix: (name: String, songs: List<Song>) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentSong by musicViewModel.currentSong.collectAsState()
+
+    var sourceId by rememberSaveable { mutableStateOf(initialPlaylistId ?: SOURCE_LIBRARY) }
+    var minutes by rememberSaveable { mutableStateOf(60) }
+    var arc by rememberSaveable { mutableStateOf(EnergyArc.WAVE) }
+    var blendBars by rememberSaveable { mutableStateOf(8) }
+    var harmonic by rememberSaveable { mutableStateOf(true) }
+    var fromCurrent by rememberSaveable { mutableStateOf(false) }
+
+    var job by remember { mutableStateOf<Job?>(null) }
+    var progress by remember { mutableStateOf<AutoDj.Progress?>(null) }
+    var result by remember { mutableStateOf<AutoDj.Result?>(null) }
+
+    val sourcePlaylist = playlists.firstOrNull { it.id == sourceId }
+    val sourceSongs: List<Song> = sourcePlaylist?.songs ?: library
+    LaunchedEffect(sourceId) { if (sourceId != SOURCE_LIBRARY) onSourceSelected(sourceId) }
+    val sourceName = sourcePlaylist?.name ?: stringResource(R.string.library)
+    val seedable = currentSong?.takeIf { TrackAnalysis.canAnalyse(it) }
+
+    fun generate() {
+        job?.cancel()
+        result = null
+        progress = AutoDj.Progress(0, 0)
+        job = scope.launch {
+            try {
+                result = AutoDj.generate(
+                    context = context,
+                    seed = seedable.takeIf { fromCurrent },
+                    source = sourceSongs,
+                    options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars),
+                    // a playlist is analysed in full; the library is sampled so the first run stays short
+                    analyseAll = sourcePlaylist != null,
+                    onProgress = { progress = it },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, context.getString(R.string.autodj_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+            } finally {
+                progress = null
+            }
+        }
+    }
+
+    FixedHeaderScreen(
+        title = stringResource(R.string.autodj_title),
+        showBackButton = true,
+        onBackClick = {
+            job?.cancel()
+            onBack()
+        },
+    ) { modifier ->
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item {
+                Text(
+                    stringResource(R.string.autodj_intro),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            if (!NativeVisualizer.isAvailable) {
+                item { Text(stringResource(R.string.autodj_unavailable), color = MaterialTheme.colorScheme.error) }
+                return@LazyColumn
+            }
+
+            item {
+                Label(stringResource(R.string.autodj_source))
+                ChipRow {
+                    FilterChip(
+                        selected = sourceId == SOURCE_LIBRARY,
+                        onClick = { sourceId = SOURCE_LIBRARY },
+                        label = { Text(stringResource(R.string.library)) },
+                    )
+                    playlists.filter { it.songs.size >= 4 }.forEach { p ->
+                        FilterChip(
+                            selected = sourceId == p.id,
+                            onClick = { sourceId = p.id },
+                            label = { Text(p.name, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            item {
+                Label(stringResource(R.string.autodj_length))
+                ChipRow {
+                    listOf(30, 60, 90, 120).forEach { m ->
+                        FilterChip(selected = minutes == m, onClick = { minutes = m }, label = { Text(stringResource(R.string.autodj_minutes, m)) })
+                    }
+                }
+            }
+            item {
+                Label(stringResource(R.string.autodj_energy))
+                ChipRow {
+                    listOf(
+                        EnergyArc.WAVE to R.string.autodj_arc_wave,
+                        EnergyArc.BUILD to R.string.autodj_arc_build,
+                        EnergyArc.STEADY to R.string.autodj_arc_steady,
+                        EnergyArc.COOL_DOWN to R.string.autodj_arc_cool,
+                    ).forEach { (a, label) ->
+                        FilterChip(selected = arc == a, onClick = { arc = a }, label = { Text(stringResource(label)) })
+                    }
+                }
+            }
+            item {
+                Label(stringResource(R.string.autodj_blend))
+                ChipRow {
+                    listOf(4, 8, 16).forEach { b ->
+                        FilterChip(selected = blendBars == b, onClick = { blendBars = b }, label = { Text(stringResource(R.string.autodj_bars, b)) })
+                    }
+                }
+            }
+            item {
+                SwitchRow(stringResource(R.string.autodj_harmonic), stringResource(R.string.autodj_harmonic_desc), harmonic) { harmonic = it }
+                if (seedable != null) {
+                    SwitchRow(
+                        stringResource(R.string.autodj_from_current),
+                        seedable.title,
+                        fromCurrent,
+                    ) { fromCurrent = it }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(8.dp))
+                val p = progress
+                if (p != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (p.total == 0) stringResource(R.string.autodj_preparing) else stringResource(R.string.autodj_analysing, p.done, p.total),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (p.total > 0) {
+                            LinearProgressIndicator(progress = { p.done / p.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        RhythmDetailActionButtonFullWidth(
+                            onClick = { job?.cancel() },
+                            type = RhythmButtonType.Tonal,
+                            icon = MaterialSymbolIcon("close"),
+                            text = stringResource(R.string.action_cancel),
+                        )
+                    }
+                } else {
+                    RhythmDetailActionButtonFullWidth(
+                        onClick = { generate() },
+                        type = if (result == null) RhythmButtonType.Filled else RhythmButtonType.Tonal,
+                        icon = MaterialSymbolIcon("auto_awesome", filled = true),
+                        text = stringResource(if (result == null) R.string.autodj_generate else R.string.autodj_regenerate),
+                        enabled = sourceSongs.any { TrackAnalysis.canAnalyse(it) },
+                    )
+                }
+            }
+
+            val r = result
+            if (r != null && progress == null) {
+                if (r.songs.size < 2) {
+                    item {
+                        Text(
+                            stringResource(R.string.autodj_too_few, sourceName),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                } else {
+                    item {
+                        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                stringResource(R.string.autodj_summary, r.songs.size, (r.mix.durationMs / 60_000f).roundToInt(), sourceName),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (r.skipped > 0) {
+                                Text(
+                                    stringResource(R.string.autodj_skipped, r.skipped),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            RhythmDetailActionButtonFullWidth(
+                                onClick = {
+                                    AutoDjSession.start(r.mix, r.songs)
+                                    onPlayMix(r.songs)
+                                },
+                                icon = MaterialSymbolIcon("play_arrow", filled = true),
+                                text = stringResource(R.string.autodj_play),
+                            )
+                            RhythmDetailActionButtonFullWidth(
+                                onClick = {
+                                    val name = context.getString(
+                                        R.string.autodj_playlist_name,
+                                        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date()),
+                                    )
+                                    onSaveMix(name, r.songs)
+                                    Toast.makeText(context, context.getString(R.string.autodj_saved, name), Toast.LENGTH_SHORT).show()
+                                },
+                                type = RhythmButtonType.Tonal,
+                                icon = MaterialSymbolIcon("playlist_add"),
+                                text = stringResource(R.string.autodj_save),
+                            )
+                        }
+                    }
+                    itemsIndexed(r.songs, key = { _, s -> s.id }) { i, song ->
+                        MixRow(
+                            index = i + 1,
+                            song = song,
+                            profile = r.mix.order[i],
+                            energy = r.mix.energy[i],
+                            blend = r.mix.blends.getOrNull(i),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Label(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun ChipRow(content: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
+}
+
+@Composable
+private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** One song of the mix, with the blend that leads into the next one underneath. */
+@Composable
+private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float, blend: MixPlan?) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                index.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(28.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                // energy relative to the songs this mix was picked from
+                Box(
+                    Modifier
+                        .padding(top = 6.dp)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(energy.coerceIn(0.03f, 1f))
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    stringResource(R.string.autodj_bpm, profile.bpm.roundToInt()),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    profile.camelot ?: "–",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                if (profile.riddim >= 0.5f) {
+                    Text(
+                        stringResource(R.string.autodj_riddim, (profile.riddim * 100).roundToInt()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+            }
+        }
+        if (blend != null) {
+            Row(Modifier.padding(start = 42.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                chromahub.rhythm.app.shared.presentation.components.icons.Icon(
+                    MaterialSymbolIcon("south"),
+                    null,
+                    modifier = Modifier.size(14.dp),
+                    size = 14.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                val pct = (blend.tempoRatio - 1f) * 100f
+                val base = if (kotlin.math.abs(pct) < 0.05f) {
+                    stringResource(R.string.autodj_blend_plain, blend.bars)
+                } else {
+                    stringResource(R.string.autodj_blend_tempo, blend.bars, "%+.1f".format(pct))
+                }
+                val pair = blend.pairing?.let { p ->
+                    val here = stringResource(R.string.autodj_pair_this)
+                    val next = stringResource(R.string.autodj_pair_next)
+                    stringResource(
+                        R.string.autodj_pairing,
+                        (p.ratio * 100).roundToInt(),
+                        if (p.lowsFromOutgoing) here else next,
+                        if (p.midsFromOutgoing) here else next,
+                        if (p.highsFromOutgoing) here else next,
+                    )
+                }
+                Text(
+                    if (pair != null) "$base\n$pair" else base,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

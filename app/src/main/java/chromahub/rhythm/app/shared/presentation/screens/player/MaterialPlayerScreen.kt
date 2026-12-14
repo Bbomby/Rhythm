@@ -1542,6 +1542,7 @@ private fun MaterialPlayerControlAndToolSheets(
         val equalizerEnabled by musicViewModel.equalizerEnabled.collectAsState()
         val sleepTimerActive by musicViewModel.sleepTimerActive.collectAsState()
         val sleepTimerRemainingSeconds by musicViewModel.sleepTimerRemainingSeconds.collectAsState()
+        val visualizerSettings = chromahub.rhythm.app.visualizer.VisualizerSettings.get(LocalContext.current)
 
         val materialChipOrder by appSettings.materialTopActions.collectAsState()
         val materialChipHidden by appSettings.materialHiddenTopActions.collectAsState()
@@ -1559,10 +1560,10 @@ private fun MaterialPlayerControlAndToolSheets(
             onPlaybackPitch = { uiState.showPlaybackPitchDialog = true },
             onEqualizer = { navController.navigate(Screen.Equalizer.route) },
             onVisualizer = { navController.navigate(Screen.Visualizer.route) { launchSingleTop = true } },
-            chromaticEnabled = chromahub.rhythm.app.visualizer.VisualizerSettings.get(LocalContext.current).playerChromatic.collectAsState().value,
+            onAutoDj = { navController.navigate(Screen.AutoDj.createRoute()) { launchSingleTop = true } },
+            chromaticEnabled = visualizerSettings.playerChromatic.collectAsState().value,
             onToggleChromatic = {
-                val vs = chromahub.rhythm.app.visualizer.VisualizerSettings.get(context)
-                vs.setPlayerChromatic(!vs.playerChromatic.value)
+                visualizerSettings.setPlayerChromatic(!visualizerSettings.playerChromatic.value)
             },
             onSleepTimer = { uiState.showSleepTimerBottomSheet = true },
             onLyricsEditor = { uiState.showLyricsEditorDialog = true },

@@ -56,6 +56,18 @@ fn main() {
         let m = a.finish();
         let name = std::path::Path::new(&path).file_stem().unwrap().to_string_lossy().to_string();
         println!("{name}: {:.1} bpm, {} beats, {} phrases, {} ({} ms)", m.bpm, m.beats.len(), m.phrases.len(), mmss(m.duration), t0.elapsed().as_millis());
+        let keys = m.keys.iter().map(|(t, k)| format!("{} {} @{}", k.name(), k.camelot(), mmss(*t))).collect::<Vec<_>>().join(", ");
+        let tempos = m.tempos.iter().map(|(t, b)| format!("{b:.1} @{}", mmss(*t))).collect::<Vec<_>>().join(", ");
+        println!("   key [{keys}] conf {:.2}  tempo [{tempos}]  rms {:.3} flux {:.1} bright {:.2}", m.key.map(|k| k.conf).unwrap_or(0.0), m.rms, m.flux, m.bright);
+        {
+            let x = &m.mix;
+            let f = |v: &[f32]| v.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(" ");
+            println!("   mix: riddim {:.2} rep {:.2} sparse {:.2} sub {} steady {:.2} bars {} bands [{}]", x.riddim, x.repetition, x.sparse, x.sub_note, x.sub_steady, x.bars, f(&x.bands));
+            if std::env::var("FEATS").is_ok() {
+                println!("FEAT\t{name}\t{:.2}\t{:.3}\t{:.3}\t{:.3}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{:.3}\t{:.3}\t{:.4}\t{:.3}", m.bpm, m.key.map(|k| k.conf).unwrap_or(0.0), x.repetition, x.sparse, x.sub_note, x.sub_steady, x.riddim, x.bars, f(&x.bands), x.stab, x.bright, x.atonal, x.halftime);
+                println!("GRID\t{name}\t{}\t{}\t{}", f(&x.low), f(&x.mid), f(&x.high));
+            }
+        }
         if std::env::var("PROFILE").is_ok() {
             for (t, rms, kick, br) in rhythm_viz::analysis::phrase_profile(&a.frames, a.hop_secs(), &m) {
                 let bar = |v: f32, k: f32| "#".repeat(((v * k) as usize).min(40));

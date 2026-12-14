@@ -1672,7 +1672,13 @@ class StreamingMusicRepositoryImpl(
             result.getOrElse { emptyList() }
                 .map { providerPlaylist ->
                     async {
-                        val tracks = fetchPlaylistTracks(serviceId, providerPlaylist.providerId)
+                        // a failed fetch says nothing about the playlist: keep the tracks already known,
+                        // or a playlist that was readable offline is saved back to the cache empty
+                        val tracks = fetchPlaylistTracksOrNull(serviceId, providerPlaylist.providerId)
+                            ?: cachedPlaylists
+                                .firstOrNull { it.id == encodePlaylistId(serviceId, providerPlaylist.providerId) }
+                                ?.getTracks()
+                                .orEmpty()
                         mapProviderPlaylist(serviceId, providerPlaylist, tracks)
                     }
                 }.awaitAll()
@@ -1781,7 +1787,10 @@ class StreamingMusicRepositoryImpl(
         val providerPlaylistId = decoded.second
         if (!isServiceConnected(serviceId)) return cached
 
-        val tracks = fetchPlaylistTracks(serviceId, providerPlaylistId)
+        // server unreachable (no route to it, or the request failed): the cached copy, with the
+        // tracks it already has, is the best answer; it used to be replaced by an empty playlist
+        val tracks = fetchPlaylistTracksOrNull(serviceId, providerPlaylistId)
+            ?: if (cached != null) return cached else emptyList()
         val updatedPlaylist = if (cached != null) {
             cached.withTracks(tracks)
         } else {
@@ -2009,13 +2018,17 @@ class StreamingMusicRepositoryImpl(
         )
     }
 
-    private suspend fun fetchPlaylistTracks(serviceId: String, providerPlaylistId: String): List<StreamingSong> {
+    private suspend fun fetchPlaylistTracks(serviceId: String, providerPlaylistId: String): List<StreamingSong> =
+        fetchPlaylistTracksOrNull(serviceId, providerPlaylistId).orEmpty()
+
+    /** The playlist's tracks, or null when the server could not be asked. */
+    private suspend fun fetchPlaylistTracksOrNull(serviceId: String, providerPlaylistId: String): List<StreamingSong>? {
         val result = when (serviceId) {
             StreamingServiceId.SUBSONIC -> subsonicClient.getPlaylistSongs(providerPlaylistId)
             StreamingServiceId.JELLYFIN -> jellyfinClient.getPlaylistSongs(providerPlaylistId)
             else -> Result.success(emptyList())
         }
-
+        if (result.isFailure) return null
         return mapProviderSongs(serviceId, result.getOrElse { emptyList() })
     }
 

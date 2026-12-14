@@ -140,6 +140,9 @@ struct State {
     preset_secs: f32,
     screen: (i32, i32),
     fps: f32,
+    /// resolution factor for raymarched scenes; drops when the frame rate cannot hold
+    scene_scale: f32,
+    scene_check: u32,
     pending_art: Option<(Vec<u8>, i32, i32)>,
     log: Vec<String>,
     /// visualizer chromatic aberration intensity (0 = off) and smoothed per-channel amounts
@@ -350,6 +353,8 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         preset_secs: 30.0,
         screen: (0, 0),
         fps: 60.0,
+        scene_scale: 1.0,
+        scene_check: 0,
         pending_art: None,
         log: Vec::new(),
         chroma: 0.0,
@@ -660,16 +665,38 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         s.beat_clock += dt.clamp(0.0, 0.1) * s.bpm / 120.0;
         // beat envelope: jumps on bass hits, decays quickly
         s.beat_env = (s.beat_env * (-dt.clamp(0.0, 0.1) / 0.18).exp()).max(((frame.imm_rel[0] - 1.25) / 0.75).clamp(0.0, 1.0));
+        let beats = s.beat_clock * 2.0;
+        s.classic_audio.sync[1] = beats.fract();
+        s.classic_audio.sync[2] = s.beat_env;
+        s.classic_audio.sync[3] = beats.floor() % 1024.0;
         // non-MilkDrop layers render at the shared per-layer resolution
         let side_dims = {
             let k = (s.layer_tex() as f32 / sw.abs().max(sh).max(1) as f32).min(1.0);
             (((sw.abs() as f32) * k).round().max(16.0) as i32, ((sh as f32) * k).round().max(16.0) as i32)
+        };
+        // a raymarched scene that the GPU cannot keep up with gives up resolution, not frames
+        let heavy_on = use_mixer && s.layers.iter().take(n).any(|l| l.kind == 1 && l.vis > 0.004 && crate::render::classic::is_heavy(l.style));
+        if heavy_on {
+            s.scene_check += 1;
+            if s.scene_check >= 45 {
+                s.scene_check = 0;
+                if s.fps < 42.0 && s.scene_scale > 0.28 {
+                    s.scene_scale = (s.scene_scale * (s.fps / 55.0).sqrt().clamp(0.6, 0.9)).max(0.28);
+                    log::info!("scene scale -> {:.2} (fps {:.0})", s.scene_scale, s.fps);
+                }
+            }
+        }
+        let scene_dims = {
+            let q = |v: i32| (((v as f32 * s.scene_scale) / 8.0).round() as i32 * 8).max(16);
+            (q(side_dims.0), q(side_dims.1))
         };
         for i in 0..n {
             let target = if use_mixer {
                 let (tw, th) = if s.layers[i].kind == 0 {
                     let r = s.layers[i].renderer.as_ref();
                     r.map(|r| (r.tex_w.max(16), r.tex_h.max(16))).unwrap_or((16, 16))
+                } else if s.layers[i].kind == 1 && crate::render::classic::is_heavy(s.layers[i].style) {
+                    scene_dims
                 } else {
                     side_dims
                 };
@@ -862,6 +889,76 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         let a = analysis().lock().unwrap_or_else(|e| e.into_inner());
         a.an.as_ref().map(|x| catch_unwind(AssertUnwindSafe(|| x.finish().to_json())).unwrap_or_default()).unwrap_or_default()
     };
+    jstr(&mut env, &json)
+}
+
+// ------------------------------------------------------------------ offline song analysis
+//
+// Whole-file analysis for songs that have not been played yet (Auto DJ). The
+// caller decodes the file and pushes PCM; nothing here touches the live tap.
+
+struct Offline {
+    an: SongAnalyzer,
+    mono: Vec<f32>,
+    pushed: u64,
+}
+
+/// Start analysing one song. Returns a handle for [nativeOfflinePush] / [nativeOfflineFinish].
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeOfflineBegin(_env: JNIEnv, _c: JClass, sample_rate: jint) -> jlong {
+    let sr = (sample_rate.max(8000)) as u32;
+    let mut an = SongAnalyzer::new(sr);
+    an.begin(0);
+    Box::into_raw(Box::new(Offline { an, mono: Vec::new(), pushed: 0 })) as jlong
+}
+
+/// Push `frames` frames of interleaved 16-bit PCM (`channels` per frame) from a direct buffer.
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeOfflinePush(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    buf: JByteBuffer,
+    offset: jint,
+    len: jint,
+    channels: jint,
+) {
+    if h == 0 || channels <= 0 {
+        return;
+    }
+    let Some(bytes) = (unsafe { direct(&mut env, &buf, offset, len) }) else { return };
+    // SAFETY: the handle came from nativeOfflineBegin and is used by one thread at a time.
+    let o = unsafe { &mut *(h as *mut Offline) };
+    let ch = channels as usize;
+    let frames = bytes.len() / (2 * ch);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        o.mono.clear();
+        o.mono.extend((0..frames).map(|f| {
+            let mut s = 0.0;
+            for c in 0..ch.min(2) {
+                let i = (f * ch + c) * 2;
+                s += i16::from_le_bytes([bytes[i], bytes[i + 1]]) as f32 / 32768.0;
+            }
+            s / ch.min(2) as f32
+        }));
+        let pts = (o.pushed as i128 * 1_000_000 / o.an.sample_rate as i128) as i64;
+        let mono = std::mem::take(&mut o.mono);
+        o.an.push(&mono, pts);
+        o.an.events.clear();
+        o.mono = mono;
+        o.pushed += frames as u64;
+    }));
+}
+
+/// Finish (or abandon, with `analyse` false) an offline analysis and free it. Returns the song map JSON.
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeOfflineFinish(mut env: JNIEnv, _c: JClass, h: jlong, analyse: jboolean) -> jstring {
+    if h == 0 {
+        return jstr(&mut env, "");
+    }
+    // SAFETY: the handle came from nativeOfflineBegin and is not used again after this call.
+    let o = unsafe { Box::from_raw(h as *mut Offline) };
+    let json = if analyse != JNI_FALSE { catch_unwind(AssertUnwindSafe(|| o.an.finish().to_json())).unwrap_or_default() } else { String::new() };
     jstr(&mut env, &json)
 }
 

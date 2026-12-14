@@ -168,7 +168,15 @@ class VisualizerSettings private constructor(context: Context) {
         private const val K_CLASSIC_STYLE = "classic_style"
 
         /** Must match rhythm-viz render::classic::STYLE_NAMES. */
-        val CLASSIC_STYLES = listOf("Bars", "LED bars", "Scope", "Dual scope", "Radial", "Waterfall", "Meters", "Starfield", "Plasma", "Aurora")
+        val CLASSIC_STYLES = listOf(
+            "Bars", "LED bars", "Scope", "Dual scope", "Radial", "Waterfall", "Meters", "Starfield", "Plasma", "Aurora",
+            "Gullet", "Carcass", "Catacomb", "Reliquary", "Bound heart", "Chain hall", "Flesh engine", "Watcher", "Bleed", "Razor line",
+        )
+        /** Styles from here on are the dark, graphic set: the seeder only uses them for heavy music. */
+        const val DARK_STYLES_FROM = 10
+
+        /** dark styles from here on are flat overlays; the ones before are full raymarched scenes */
+        const val DARK_OVERLAYS_FROM = 17
         private const val K_CHANGE_MODE = "change_mode"
         private const val K_PHRASES = "phrases_per_change"
         private const val K_CHROMA = "player_chromatic"

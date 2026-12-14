@@ -70,7 +70,8 @@ class SceneSeederTest {
             assertEquals(4, a.pool.size)
             assertEquals(a.scene.basePresetId, a.pool.first())
             // VJ bookends: the first two layers open and close the song
-            layers.take(2).forEach { assertEquals(LayerSpec.ENTRY_BOOKEND, it.entry) }
+            // (a dark stage is on for the whole song instead)
+            layers.take(2).filterNot { it.blend == LayerSpec.BLEND_NORMAL }.forEach { assertEquals(LayerSpec.ENTRY_BOOKEND, it.entry) }
             assertTrue("at most one classic", layers.count { it.kind == LayerSpec.KIND_CLASSIC } <= 1)
             assertTrue("at most two videos", layers.count { it.kind == LayerSpec.KIND_VIDEO } <= 2)
             val bright = layers.filter { it.kind == LayerSpec.KIND_VIDEO }.count { l -> videos.first { it.first == l.presetId }.second.bright > 0.45f }
@@ -163,9 +164,36 @@ class SceneSeederTest {
     }
 
     @Test
+    fun darkScenesAreTheStageForBassMusicOnly() {
+        val dark = VisualizerSettings.DARK_STYLES_FROM
+        val over = VisualizerSettings.DARK_OVERLAYS_FROM
+        var stages = 0
+        for (seed in 0 until 200) {
+            val bass = SceneSeeder.generate(input(title = "Riddim Track"), seed, presets, descs, videos)!!
+            assertEquals("Bass music", bass.profile)
+            val layers = bass.scene.layers
+            val at = layers.indexOfFirst { it.kind == LayerSpec.KIND_CLASSIC && it.style in dark until over }
+            if (at >= 0) {
+                stages++
+                assertEquals("the stage sits right over the base", 0, at)
+                val s = layers[0]
+                assertEquals(LayerSpec.BLEND_NORMAL, s.blend)
+                assertEquals(LayerSpec.ENTRY_START, s.entry)
+                assertEquals(LayerSpec.FX_NONE, s.fx)
+                assertTrue("at most two layers over a stage", layers.size <= 3)
+                assertTrue(layers.drop(1).all { it.opacity <= 0.55f })
+            }
+            assertTrue(layers.filter { it.kind == LayerSpec.KIND_CLASSIC }.all { it.style >= dark })
+            val calm = SceneSeeder.generate(input(title = "Piano Track"), seed, presets, descs, videos)!!
+            assertTrue(calm.scene.layers.filter { it.kind == LayerSpec.KIND_CLASSIC }.all { it.style < dark })
+        }
+        assertTrue("dark stages turn up for bass music: $stages", stages > 20)
+    }
+
+    @Test
     fun mappingListMatchesTheEngine() {
         // rhythm-viz render::mapping::MAP_COUNT
-        assertEquals(16, LayerSpec.FX_NAMES.size)
+        assertEquals(20, LayerSpec.FX_NAMES.size)
         assertNotEquals(LayerSpec.FX_NAMES[0], LayerSpec.FX_NAMES[1])
     }
 }

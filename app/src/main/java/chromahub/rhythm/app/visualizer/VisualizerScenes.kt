@@ -70,8 +70,8 @@ data class LayerSpec(
         const val FX_KIFS = 1
         /** index = mapping id; must match rhythm-viz render::mapping::MAP_NAMES */
         val FX_NAMES = listOf(
-            "Normal", "Fractal mirror", "Kaleidoscope", "Polar", "Log-polar", "Tunnel", "Sphere", "Warp", "Möbius", "Conformal",
-            "Raymarched", "Luma displace", "Truchet", "Hex tiles", "Flow advection", "Reaction-diffusion",
+            "Normal", "Fractal mirror", "Kaleidoscope", "Polygon tunnel", "Log-polar", "Tunnel", "Sphere", "Warp", "Möbius", "Wormhole",
+            "Raymarched", "Corridor", "Truchet", "Hex tiles", "Flow advection", "Reaction-diffusion", "Torus tunnel", "Cube", "Sphere field", "Skull",
         )
     }
 }

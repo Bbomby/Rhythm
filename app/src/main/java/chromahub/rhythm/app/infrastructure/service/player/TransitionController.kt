@@ -147,7 +147,8 @@ class TransitionController(
     private fun canSchedule(player: Player = engine.masterPlayer): Boolean {
         return TransitionSchedulingPolicy.shouldSchedule(
             isPlaying = player.isPlaying,
-            crossfadeEnabled = appSettings.crossfade.value,
+            // an Auto DJ mix is blended even when plain crossfade is switched off
+            crossfadeEnabled = appSettings.crossfade.value || chromahub.rhythm.app.autodj.AutoDjSession.isActive,
             isBitPerfect = isBitPerfectActive(),
             isOffloadEnforced = isOffloadEnforced()
         )
@@ -481,7 +482,27 @@ class TransitionController(
                 baseDurationMs = settings.durationMs,
                 baseMode = settings.mode
             )
-            val resolvedSettings = smartPlan.settings
+            // Auto DJ: these two songs are neighbours in a generated mix, so blend them on
+            // their phrase boundaries (outgoing outro over incoming intro) instead of at the very end
+            val djBlend = chromahub.rhythm.app.autodj.AutoDjSession.blendFor(currentMediaItem.mediaId, nextMediaItem.mediaId)
+                ?.takeIf { repeatMode != Player.REPEAT_MODE_ONE && it.transitionPointMs in 1 until duration }
+            if (djBlend != null) {
+                Log.d(TAG, "Auto DJ blend: out at ${djBlend.transitionPointMs}ms, in from ${djBlend.startPositionMs}ms, " +
+                    "${djBlend.durationMs}ms (${djBlend.bars} bars), tempo x${djBlend.tempoRatio}, bassSwap=${djBlend.bassSwap}, layered=${djBlend.layered}")
+            }
+            val resolvedSettings = if (djBlend != null) {
+                TransitionSettings(
+                    mode = TransitionMode.OVERLAP,
+                    durationMs = djBlend.durationMs,
+                    tempoRatio = if (appSettings.playbackPrefs.autoMixBpmSyncEnabled.value) djBlend.tempoRatio else 1.0f,
+                    useBassSwap = djBlend.bassSwap,
+                    layered = djBlend.layered && djBlend.bassSwap,
+                    lowsFromOutgoing = djBlend.pairing?.lowsFromOutgoing == true,
+                    highsFromOutgoing = djBlend.pairing?.highsFromOutgoing == true
+                )
+            } else {
+                smartPlan.settings
+            }
             if (resolvedSettings.mode == TransitionMode.NONE || resolvedSettings.durationMs <= 0) {
                 abortSchedule(generation, "Smart AutoMix preserved gapless playback.")
                 return@launch
@@ -497,13 +518,23 @@ class TransitionController(
                 return@launch
             }
 
-            val effectiveDuration = effectiveFadeDurationMs(
-                requestedMs = resolvedSettings.durationMs.toLong(),
-                outgoingDurationMs = duration,
-                incomingDurationMs = incomingDurationMs
-            )
+            val effectiveDuration = if (djBlend != null) {
+                djBlend.durationMs.toLong()
+                    .coerceAtMost(duration - djBlend.transitionPointMs - guardWindow)
+                    .coerceAtLeast(minFade)
+            } else {
+                effectiveFadeDurationMs(
+                    requestedMs = resolvedSettings.durationMs.toLong(),
+                    outgoingDurationMs = duration,
+                    incomingDurationMs = incomingDurationMs
+                )
+            }
 
-            val transitionPoint = (duration - effectiveDuration - leadTimeMs).coerceAtLeast(0L)
+            val transitionPoint = if (djBlend != null) {
+                (djBlend.transitionPointMs - leadTimeMs).coerceAtLeast(0L)
+            } else {
+                (duration - effectiveDuration - leadTimeMs).coerceAtLeast(0L)
+            }
             val preBufferPoint = TransitionSchedulingPolicy.computePreBufferPointMs(transitionPoint)
 
             Log.d(TAG, "Scheduled crossfade at ${transitionPoint}ms (preBufferAt=${preBufferPoint}ms, trackDur=$duration, leadTime=${leadTimeMs}ms, bpmRatio=${smartPlan.tempoRatio}, bassSwap=${smartPlan.useBassSwap}). Fade: ${effectiveDuration}ms")
@@ -548,12 +579,14 @@ class TransitionController(
                 mediaItem = nextMediaItem,
                 targetIndex = targetIdx,
                 fullQueue = fullQueue,
-                shuffleIndices = shuffleIndices
+                shuffleIndices = shuffleIndices,
+                startPositionMs = djBlend?.startPositionMs ?: 0L
             )
 
             if (transitionPoint <= player.currentPosition) {
                 val remaining = duration - player.currentPosition
                 val adjustedDuration = (remaining - guardWindow).coerceAtLeast(minFade)
+                    .let { if (djBlend != null) it.coerceAtMost(effectiveDuration) else it }
                 if (remaining > guardWindow + minFade / 2) {
                     if (isLatestSchedule(generation, expectedMediaId, player) && canSchedule(player)) {
                         Log.w(TAG, "Already past transition point! Triggering immediately.")
@@ -796,7 +829,12 @@ class TransitionController(
                 outgoingDurationMs = duration,
                 incomingDurationMs = incomingDurationMs
             )
-            val transitionPoint = (duration - effectiveDuration - leadTimeMs).coerceAtLeast(0L)
+            val djPoint = nextMediaItem
+                ?.let { chromahub.rhythm.app.autodj.AutoDjSession.blendFor(mediaItem.mediaId, it.mediaId) }
+                ?.transitionPointMs
+                ?.takeIf { repeatMode != Player.REPEAT_MODE_ONE && it in 1 until duration }
+            val transitionPoint = djPoint?.let { (it - leadTimeMs).coerceAtLeast(0L) }
+                ?: (duration - effectiveDuration - leadTimeMs).coerceAtLeast(0L)
 
             if (positionMs >= transitionPoint) {
                 Log.d(TAG, "Seek is PAST the transition point ($transitionPoint <= $positionMs). Skipping crossfade to avoid premature skip.")

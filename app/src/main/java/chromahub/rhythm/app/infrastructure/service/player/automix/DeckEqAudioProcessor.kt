@@ -37,6 +37,20 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
     private var a2 = 0.0
     private var tunedCutoffHz = -1.0
 
+    // second stage: a low-pass that takes the top end off a deck while the other one carries it
+    private val topLevelGlide = ParameterGlide(1.0, glideSeconds = 0.35)
+    private val y1 = DoubleArray(8)
+    private val y2 = DoubleArray(8)
+    private var c0 = 1.0
+    private var c1 = 0.0
+    private var c2 = 0.0
+    private var d1 = 0.0
+    private var d2 = 0.0
+    private var tunedTopHz = -1.0
+
+    @Volatile
+    private var topCut: Boolean = false
+
     @Volatile
     private var activeCut: Boolean = false
 
@@ -50,22 +64,38 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
         bassLevelGlide.setTarget(targetOpenLevel)
     }
 
+    /** Smoothly sweeps a low-pass down to [TOP_CUT_HZ], leaving the deck's bass and mids. */
+    fun setTopCut(cut: Boolean) {
+        topCut = cut
+        topLevelGlide.setTarget(if (cut) 0.0 else 1.0)
+    }
+
     /** Immediately clears any cut cleanly (called after player settles idle post-crossfade). */
     fun resetCutImmediately() {
         activeCut = false
         targetOpenLevel = 1.0
         bassLevelGlide.snapTo(1.0)
+        topCut = false
+        topOpen = true
+        topLevelGlide.snapTo(1.0)
         z1.fill(0.0)
         z2.fill(0.0)
+        y1.fill(0.0)
+        y2.fill(0.0)
     }
 
-    override fun isEnabled(): Boolean = activeCut || targetOpenLevel < 0.999
+    /** False from the moment a top cut is asked for until its release sweep has fully opened again. */
+    @Volatile
+    private var topOpen: Boolean = true
+
+    override fun isEnabled(): Boolean = activeCut || targetOpenLevel < 0.999 || topCut || !topOpen
 
     override fun isBypassed(): Boolean = !isEnabled()
 
     override fun configure(inputAudioFormat: androidx.media3.common.audio.AudioProcessor.AudioFormat): androidx.media3.common.audio.AudioProcessor.AudioFormat {
         val out = super.configure(inputAudioFormat)
         bassLevelGlide.setSampleRate(out.sampleRate)
+        topLevelGlide.setSampleRate(out.sampleRate)
         return out
     }
 
@@ -89,11 +119,23 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
                 val cutoffHz = 10.0 * (160.0 / 10.0).pow(1.0 - openLevel)
                 tuneHighPass(fs, cutoffHz)
             }
+            val top = topLevelGlide.next().coerceIn(0.0, 1.0)
+            val useTop = topCut || top < 0.999
+            topOpen = !useTop
+            if (useTop && frameIdx % 32 == 0) {
+                tuneLowPass(fs, TOP_CUT_HZ * (TOP_OPEN_HZ / TOP_CUT_HZ).pow(top))
+            }
             for (ch in 0 until chCount) {
                 val x = samples[idx + ch]
-                val y = b0 * x + z1[ch]
+                var y = b0 * x + z1[ch]
                 z1[ch] = b1 * x - a1 * y + z2[ch]
                 z2[ch] = b2 * x - a2 * y
+                if (useTop) {
+                    val v = c0 * y + y1[ch]
+                    y1[ch] = c1 * y - d1 * v + y2[ch]
+                    y2[ch] = c2 * y - d2 * v
+                    y = v
+                }
                 samples[idx + ch] = y
             }
             idx += chCount
@@ -108,6 +150,27 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
         for (i in 0 until sampleCount) {
             samples[i] = (doubles[i].coerceIn(-1.0, 1.0) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort()
         }
+    }
+
+    private fun tuneLowPass(sampleRate: Int, hz: Double) {
+        val clamped = hz.coerceIn(200.0, sampleRate * 0.45)
+        if (kotlin.math.abs(clamped - tunedTopHz) < 1.0) return
+        tunedTopHz = clamped
+        val w0 = 2.0 * PI * clamped / sampleRate
+        val alpha = sin(w0) / sqrt(2.0)
+        val cs = cos(w0)
+        val a0 = 1.0 + alpha
+        c0 = ((1.0 - cs) * 0.5) / a0
+        c1 = (1.0 - cs) / a0
+        c2 = c0
+        d1 = (-2.0 * cs) / a0
+        d2 = (1.0 - alpha) / a0
+    }
+
+    private companion object {
+        /** Top-cut corner: keeps the body of a song, drops hats, cymbals and the bite of a lead. */
+        const val TOP_CUT_HZ = 2_500.0
+        const val TOP_OPEN_HZ = 20_000.0
     }
 
     private fun tuneHighPass(sampleRate: Int, hz: Double) {

@@ -150,9 +150,10 @@ object SceneSeeder {
 
     /** High energy: hard geometric mappings; low energy: flowing ones. `gentle` keeps the base readable. */
     private fun pickMapping(rnd: Random, energy: Float, gentle: Boolean): LayerMapping {
-        val hot = listOf(1, 2, 5, 8, 10, 12, 13, 9)
-        val cool = listOf(7, 14, 4, 6, 15, 11, 3)
-        val soft = listOf(7, 14, 11, 2)
+        // 19 (Skull) is left to manual use: it is too heavy for older phone GPUs (8 fps on a Pixel 3)
+        val hot = listOf(1, 2, 5, 8, 10, 12, 13, 9, 3, 16, 17, 18)
+        val cool = listOf(7, 14, 4, 6, 15, 11, 16)
+        val soft = listOf(7, 14, 4, 2)
         val list = when {
             gentle -> soft
             rnd.nextFloat() < energy -> hot
@@ -262,9 +263,11 @@ object SceneSeeder {
                         )
                     }
                 }
-                r < videoChance + 0.12f && classicUsed == 0 -> {
+                // heavy music gets one of the dark scenes far more often; everything else never does
+                r < videoChance + (if (profileName == "Bass music") 0.45f else 0.12f) && classicUsed == 0 -> {
                     classicUsed++
-                    val st = rnd.nextInt(VisualizerSettings.CLASSIC_STYLES.size)
+                    val dark = VisualizerSettings.DARK_STYLES_FROM
+                    val st = if (profileName == "Bass music") dark + rnd.nextInt(VisualizerSettings.CLASSIC_STYLES.size - dark) else rnd.nextInt(dark)
                     LayerSpec("classic", VisualizerSettings.CLASSIC_STYLES[st], blend = LayerSpec.BLEND_KEY, opacity = 0.7f, kind = LayerSpec.KIND_CLASSIC, style = st)
                 }
                 else -> null
@@ -292,6 +295,22 @@ object SceneSeeder {
                 band = if (bassGate) 1 else 0,
                 bandAmount = if (bassGate) 0.7f else 1f,
             ).withMapping(mapping)
+        }
+        // A raymarched dark scene is the stage, not one more overlay: it sits opaque right over the
+        // base for the whole song, unmapped, and at most two dimmed layers play on top of it.
+        // Keyed over a bright preset it washes out to coloured mush.
+        val stageAt = layers.indexOfFirst {
+            it.kind == LayerSpec.KIND_CLASSIC && it.style >= VisualizerSettings.DARK_STYLES_FROM && it.style < VisualizerSettings.DARK_OVERLAYS_FROM
+        }
+        if (stageAt >= 0) {
+            val stage = layers.removeAt(stageAt).copy(
+                blend = LayerSpec.BLEND_NORMAL, opacity = 0.94f, entry = LayerSpec.ENTRY_START, band = 0, bandAmount = 1f,
+            ).withMapping(LayerMapping())
+            val over = layers.take(2).map { it.copy(opacity = min(it.opacity, 0.55f)) }
+            layers.clear()
+            layers += stage
+            layers += over
+            why += "stage: ${stage.name}"
         }
         val baseMap = if (rnd.nextFloat() < 0.15f + 0.15f * energy) pickMapping(rnd, energy, gentle = true) else LayerMapping()
         val kinds = layers.groupingBy { it.kind }.eachCount()

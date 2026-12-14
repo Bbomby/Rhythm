@@ -119,6 +119,16 @@ object NativeVisualizer {
     /** Offline pass over everything heard so far -> song map JSON. */
     @JvmStatic external fun nativeAnalysisFinish(): String
 
+    // ---- offline song analysis (whole file, independent of playback)
+    /** Starts analysing one song; returns a handle that must be passed to [nativeOfflineFinish]. */
+    @JvmStatic external fun nativeOfflineBegin(sampleRate: Int): Long
+
+    /** Pushes interleaved 16-bit little-endian PCM from a direct buffer. */
+    @JvmStatic external fun nativeOfflinePush(handle: Long, pcm: ByteBuffer, offset: Int, length: Int, channels: Int)
+
+    /** Frees the handle; with analyse=true returns the song map JSON (same format as [nativeAnalysisFinish]). */
+    @JvmStatic external fun nativeOfflineFinish(handle: Long, analyse: Boolean): String
+
     /** [bass, mid, treb, bass_att, mid_att, treb_att, fps, layers]. */
     @JvmStatic external fun nativeStats(handle: Long, out: FloatArray)
 }

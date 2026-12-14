@@ -721,6 +721,13 @@ fun PlayerScreen(
                         android.util.Log.e("PlayerScreen", "Failed to navigate to visualizer", e)
                     }
                 },
+                onAutoDj = {
+                    try {
+                        navController.navigate(Screen.AutoDj.createRoute()) { launchSingleTop = true }
+                    } catch (e: Exception) {
+                        android.util.Log.e("PlayerScreen", "Failed to navigate to Auto DJ", e)
+                    }
+                },
                 onSleepTimer = { showSleepTimerBottomSheet = true },
                 onLyricsEditor = { showLyricsEditorDialog = true },
                 onAlbum = {

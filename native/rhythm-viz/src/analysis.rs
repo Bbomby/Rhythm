@@ -18,6 +18,9 @@ use std::sync::Arc;
 pub const HOP: usize = 512;
 const WIN: usize = 1024;
 pub const NB: usize = 12;
+/// Chroma (pitch class) analysis uses a longer window for semitone resolution.
+const CWIN: usize = 4096;
+const CHOP: usize = 2048;
 
 /// Feature frame (song time = index * hop_secs).
 #[derive(Clone, Copy, Default, Debug)]
@@ -26,6 +29,11 @@ pub struct Frame {
     pub bands: [f32; NB],
     pub rms: f32,
     pub valid: bool,
+    /// pitch-class energy (C..B) from the most recent chroma window, L1-normalised
+    pub chroma: [f32; 12],
+    /// strongest sub-bass partial (30..130 Hz) in the most recent chroma window, and its magnitude
+    pub sub_hz: f32,
+    pub sub_mag: f32,
 }
 
 pub struct FeatureExtractor {
@@ -41,6 +49,17 @@ pub struct FeatureExtractor {
     window: Vec<f32>,
     prev_mag: Vec<f32>,
     edges: [usize; NB + 1],
+    // chroma
+    cbuf: Vec<f32>,
+    cfft: Arc<dyn RealToComplex<f32>>,
+    cinp: Vec<f32>,
+    cout: Vec<realfft::num_complex::Complex<f32>>,
+    cscratch: Vec<realfft::num_complex::Complex<f32>>,
+    cwindow: Vec<f32>,
+    /// (fft bin, pitch class) for bins between ~110 Hz and 2 kHz
+    cbins: Vec<(usize, u8)>,
+    chroma: [f32; 12],
+    sub: (f32, f32),
 }
 
 impl FeatureExtractor {
@@ -61,7 +80,26 @@ impl FeatureExtractor {
                 edges[i] = edges[i - 1] + 1;
             }
         }
+        let cfft = p.plan_fft_forward(CWIN);
+        let cwindow = (0..CWIN).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / CWIN as f32).cos()).collect();
+        let mut cbins = Vec::new();
+        for k in 1..CWIN / 2 {
+            let f = k as f32 * sr / CWIN as f32;
+            if (110.0..2000.0).contains(&f) {
+                let midi = 69.0 + 12.0 * (f / 440.0).log2();
+                cbins.push((k, (midi.round() as i32).rem_euclid(12) as u8));
+            }
+        }
         FeatureExtractor {
+            cbuf: Vec::with_capacity(CWIN * 2),
+            cinp: cfft.make_input_vec(),
+            cout: cfft.make_output_vec(),
+            cscratch: cfft.make_scratch_vec(),
+            cfft,
+            cwindow,
+            cbins,
+            chroma: [0.0; 12],
+            sub: (0.0, 0.0),
             sr,
             decim,
             buf: Vec::with_capacity(WIN * 2),
@@ -89,9 +127,15 @@ impl FeatureExtractor {
             if self.acc_n < self.decim {
                 continue;
             }
-            self.buf.push(self.acc / self.acc_n as f32);
+            let x = self.acc / self.acc_n as f32;
+            self.buf.push(x);
+            self.cbuf.push(x);
             self.acc = 0.0;
             self.acc_n = 0;
+            if self.cbuf.len() >= CWIN {
+                self.update_chroma();
+                self.cbuf.drain(..CHOP);
+            }
             if self.buf.len() >= WIN {
                 emit(self.frame());
                 self.buf.drain(..HOP);
@@ -99,7 +143,53 @@ impl FeatureExtractor {
         }
     }
 
+    fn update_chroma(&mut self) {
+        let mut sq = 0.0;
+        for i in 0..CWIN {
+            let x = self.cbuf[i];
+            sq += x * x;
+            self.cinp[i] = x * self.cwindow[i];
+        }
+        let mut c = [0f32; 12];
+        self.sub = (0.0, 0.0);
+        // near-silence carries no pitch information
+        if (sq / CWIN as f32).sqrt() > 0.003 && self.cfft.process_with_scratch(&mut self.cinp, &mut self.cout, &mut self.cscratch).is_ok() {
+            // sub-bass note: the strongest partial between 30 and 130 Hz, refined between bins
+            let bin_hz = self.sr / CWIN as f32;
+            let (lo, hi) = (((30.0 / bin_hz) as usize).max(2), ((130.0 / bin_hz) as usize).min(CWIN / 2 - 2));
+            let mag = |k: usize| {
+                let v = self.cout[k];
+                (v.re * v.re + v.im * v.im).sqrt()
+            };
+            let mut best = (lo, 0f32);
+            for k in lo..=hi {
+                let m = mag(k);
+                if m > best.1 {
+                    best = (k, m);
+                }
+            }
+            if best.1 > 0.0 {
+                let (a, b, cc) = (mag(best.0 - 1), best.1, mag(best.0 + 1));
+                let den = a - 2.0 * b + cc;
+                let off = if den.abs() > 1e-9 { (0.5 * (a - cc) / den).clamp(-0.5, 0.5) } else { 0.0 };
+                self.sub = ((best.0 as f32 + off) * bin_hz, best.1 / CWIN as f32);
+            }
+            for &(k, pc) in &self.cbins {
+                let v = self.cout[k];
+                c[pc as usize] += (v.re * v.re + v.im * v.im).sqrt();
+            }
+            let sum: f32 = c.iter().sum();
+            if sum > 1e-6 {
+                c.iter_mut().for_each(|x| *x /= sum);
+            }
+        }
+        self.chroma = c;
+    }
+
     pub fn reset(&mut self) {
+        self.cbuf.clear();
+        self.chroma = [0.0; 12];
+        self.sub = (0.0, 0.0);
         self.buf.clear();
         self.prev_mag.iter_mut().for_each(|v| *v = 0.0);
     }
@@ -131,7 +221,7 @@ impl FeatureExtractor {
             }
             bands[b] = acc / (e - s) as f32;
         }
-        Frame { onset: flux, bands, rms: (sq / WIN as f32).sqrt(), valid: true }
+        Frame { onset: flux, bands, rms: (sq / WIN as f32).sqrt(), valid: true, chroma: self.chroma, sub_hz: self.sub.0, sub_mag: self.sub.1 }
     }
 }
 
@@ -156,6 +246,226 @@ pub struct SongMap {
     pub phrases: Vec<f32>,
     pub sections: Vec<Section>,
     pub duration: f32,
+    /// overall key (None when the song has no clear tonal centre)
+    pub key: Option<Key>,
+    /// key over time: (start, key); one entry unless the key changes mid-song
+    pub keys: Vec<(f32, Key)>,
+    /// tempo over time: (start, bpm); one entry unless the tempo drifts or shifts
+    pub tempos: Vec<(f32, f32)>,
+    /// mean loudness (linear RMS), spectral-flux rate and high-band share: raw inputs for an energy rating
+    pub rms: f32,
+    pub flux: f32,
+    pub bright: f32,
+    /// what the loud parts of the song are made of, for pairing songs in a mix
+    pub mix: MixProfile,
+}
+
+/// Frequency bands a mix is judged in: sub, bass, low-mid, mid, high-mid, high.
+pub const MB: usize = 6;
+/// Rhythm grid resolution: 16th notes of a bar.
+pub const STEPS: usize = 16;
+/// The 12 analysis bands (40 Hz..10 kHz, log spaced) grouped into the [MB] mix bands:
+/// 40-63 | 63-159 | 159-400 | 400-1592 | 1592-4000 | 4000-10000 Hz.
+const MIX_GROUP: [usize; NB] = [0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5];
+const GROUP_SIZE: [f32; MB] = [1.0, 2.0, 2.0, 3.0, 2.0, 2.0];
+
+/// How the loud sections of a song (its drops) use the spectrum and the bar.
+#[derive(Clone, Debug, Default)]
+pub struct MixProfile {
+    /// balance between the mix bands (sums to 1), from log-compressed levels so that the
+    /// sub does not swamp everything: 1/6 each would be a flat, pink-ish spectrum
+    pub bands: [f32; MB],
+    /// where in the bar each range is busy (0..1 per 16th): low = sub+bass, mid = low-mid+mid, high = the rest
+    pub low: [f32; STEPS],
+    pub mid: [f32; STEPS],
+    pub high: [f32; STEPS],
+    /// how alike consecutive bars are (0..1)
+    pub repetition: f32,
+    /// share of 16ths in a bar where the bass and mids are nearly silent (0..1)
+    pub sparse: f32,
+    /// MIDI note of the most common sub-bass note, or -1
+    pub sub_note: i32,
+    /// share of the loud sections spent on that note or a semitone either side (0..1)
+    pub sub_steady: f32,
+    /// how sharply the bass and mids switch between hit and gap in the average bar (0..1):
+    /// high only when the same stabs land on the same 16ths bar after bar
+    pub stab: f32,
+    /// how evenly the loud sections spread over the 12 pitch classes (0 = one note, 1 = noise-like):
+    /// chords and melodies sit low, growls and atonal bass sit high
+    pub atonal: f32,
+    /// share of the snare-range hits that land on beat 3 (half-time feel), 0..1
+    pub halftime: f32,
+    /// share of the level above 1.6 kHz in the loud sections
+    pub bright: f32,
+    /// number of bars measured; 0 means the profile is empty
+    pub bars: u32,
+    /// 0..1: how much the song behaves like riddim (see [riddim_score])
+    pub riddim: f32,
+}
+
+/// A musical key: tonic pitch class (0 = C) and mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    pub tonic: u8,
+    pub minor: bool,
+    /// how clearly this key beats the runner-up (0..1)
+    pub conf: f32,
+}
+
+impl Key {
+    pub fn name(&self) -> String {
+        const N: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+        format!("{}{}", N[self.tonic as usize % 12], if self.minor { "m" } else { "" })
+    }
+
+    /// Camelot wheel code ("8A" = A minor, "8B" = C major).
+    pub fn camelot(&self) -> String {
+        let major_tonic = if self.minor { (self.tonic + 3) % 12 } else { self.tonic % 12 };
+        let n = (major_tonic as u32 * 7 % 12 + 7) % 12 + 1;
+        format!("{n}{}", if self.minor { "A" } else { "B" })
+    }
+
+    fn same(&self, o: &Key) -> bool {
+        self.tonic == o.tonic && self.minor == o.minor
+    }
+}
+
+// Krumhansl-Kessler key profiles
+const KK_MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const KK_MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+fn pearson(a: &[f32; 12], b: &[f32; 12]) -> f32 {
+    let (ma, mb) = (a.iter().sum::<f32>() / 12.0, b.iter().sum::<f32>() / 12.0);
+    let (mut n, mut da, mut db) = (0.0, 0.0, 0.0);
+    for i in 0..12 {
+        let (x, y) = (a[i] - ma, b[i] - mb);
+        n += x * y;
+        da += x * x;
+        db += y * y;
+    }
+    n / (da * db).sqrt().max(1e-9)
+}
+
+/// Correlation of a chroma vector with each of the 24 keys (index = tonic, +12 for minor).
+fn key_scores(chroma: &[f32; 12]) -> [f32; 24] {
+    let mut out = [0f32; 24];
+    for tonic in 0..12 {
+        let mut rot = [0f32; 12];
+        for i in 0..12 {
+            rot[i] = chroma[(i + tonic) % 12];
+        }
+        out[tonic] = pearson(&rot, &KK_MAJOR);
+        out[tonic + 12] = pearson(&rot, &KK_MINOR);
+    }
+    out
+}
+
+fn sum_chroma(frames: &[Frame]) -> ([f32; 12], usize) {
+    let mut c = [0f32; 12];
+    let mut n = 0;
+    // chroma only changes every CHOP samples; frames in between repeat it
+    for f in frames.iter().step_by(CHOP / HOP) {
+        if f.valid && f.chroma.iter().any(|&x| x > 0.0) {
+            for i in 0..12 {
+                c[i] += f.chroma[i];
+            }
+            n += 1;
+        }
+    }
+    (c, n)
+}
+
+/// Best key for a span of frames; None when there is too little pitched material.
+pub fn detect_key(frames: &[Frame]) -> Option<Key> {
+    let (c, n) = sum_chroma(frames);
+    if n < 20 {
+        return None;
+    }
+    let s = key_scores(&c);
+    let best = (0..24).max_by(|&a, &b| s[a].partial_cmp(&s[b]).unwrap())?;
+    let second = (0..24).filter(|&k| k != best).map(|k| s[k]).fold(f32::MIN, f32::max);
+    if s[best] < 0.3 {
+        return None;
+    }
+    Some(Key { tonic: (best % 12) as u8, minor: best >= 12, conf: (s[best] - second).clamp(0.0, 1.0) })
+}
+
+/// Key per section, reported only where a section clearly leaves the song's main key.
+fn key_track(frames: &[Frame], hop: f32, sections: &[Section], main: Option<Key>) -> Vec<(f32, Key)> {
+    let Some(main) = main else { return Vec::new() };
+    let mut out = vec![(0.0, main)];
+    // an uncertain main key says the chroma is ambiguous: section keys would be noise
+    if main.conf < 0.1 {
+        return out;
+    }
+    for s in sections {
+        if s.start < 1.0 || s.end - s.start < 30.0 {
+            continue;
+        }
+        let (a, b) = (((s.start / hop) as usize).min(frames.len()), ((s.end / hop) as usize).min(frames.len()));
+        let (c, n) = sum_chroma(&frames[a..b]);
+        if n < 40 {
+            continue;
+        }
+        let sc = key_scores(&c);
+        let best = (0..24).max_by(|&x, &y| sc[x].partial_cmp(&sc[y]).unwrap()).unwrap();
+        let cur = out.last().unwrap().1;
+        let cur_idx = cur.tonic as usize + if cur.minor { 12 } else { 0 };
+        // a change must be clear: the new key has to fit this section much better than the current one
+        if best != cur_idx && sc[best] > 0.6 && sc[best] - sc[cur_idx] > 0.35 {
+            let second = (0..24).filter(|&k| k != best).map(|k| sc[k]).fold(f32::MIN, f32::max);
+            let k = Key { tonic: (best % 12) as u8, minor: best >= 12, conf: (sc[best] - second).clamp(0.0, 1.0) };
+            if !k.same(&cur) {
+                out.push((s.start, k));
+            }
+        }
+    }
+    out
+}
+
+/// Tempo of the beats inside `[from, to]`. Beats sit on whole analysis frames, so single
+/// intervals are coarse (one frame is ~5 BPM at 125); their mean is not. Intervals far from
+/// the median (a skipped or doubled beat) are left out.
+fn beats_bpm(beats: &[f32], from: f32, to: f32) -> Option<f32> {
+    let iv: Vec<f32> = beats.windows(2).filter(|w| w[0] >= from && w[1] <= to).map(|w| w[1] - w[0]).collect();
+    if iv.len() < 16 {
+        return None;
+    }
+    let mut sorted = iv.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let med = sorted[sorted.len() / 2];
+    let good: Vec<f32> = iv.into_iter().filter(|&d| (d / med - 1.0).abs() < 0.3).collect();
+    Some(60.0 / mean(&good).max(1e-3))
+}
+
+/// Produced music is almost always at a whole BPM: snap when within measurement error.
+fn snap_bpm(bpm: f32) -> f32 {
+    if (bpm - bpm.round()).abs() < 0.25 { bpm.round() } else { bpm }
+}
+
+/// Local tempo from the tracked beats, one value per section, merged while it stays within 1.5%.
+fn tempo_track(beats: &[f32], sections: &[Section], bpm: f32) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = vec![(0.0, bpm)];
+    if bpm <= 0.0 {
+        return out;
+    }
+    let mut first = true;
+    for s in sections {
+        if s.end - s.start < 30.0 {
+            continue;
+        }
+        let Some(local) = beats_bpm(beats, s.start, s.end).map(snap_bpm) else { continue };
+        if first {
+            // the opening tempo is the song tempo unless this section clearly disagrees
+            if (local / bpm - 1.0).abs() > 0.03 {
+                out[0].1 = local;
+            }
+            first = false;
+        } else if (local / out.last().unwrap().1 - 1.0).abs() > 0.03 {
+            out.push((s.start, local));
+        }
+    }
+    out
 }
 
 fn mean(v: &[f32]) -> f32 {
@@ -215,6 +525,40 @@ fn tempo_period(env_raw: &[f32], hop: f32) -> f32 {
     }
     // parabolic refinement
     best.1 as f32
+}
+
+/// Refine a whole-frame beat period to a fraction of a frame. One frame is ~5 BPM at
+/// 125 BPM, far too coarse to keep a beat grid in phase over a whole song, so follow the
+/// autocorrelation peak out to many beats: the peak near `k` periods gives the period to 1/k frame.
+fn refine_period(env: &[f32], period: f32) -> f32 {
+    let acf = |lag: usize| -> f32 {
+        if lag == 0 || lag >= env.len() {
+            return 0.0;
+        }
+        let mut s = 0.0;
+        for i in lag..env.len() {
+            s += env[i] * env[i - lag];
+        }
+        s / (env.len() - lag) as f32
+    };
+    let mut p = period;
+    for k in [4usize, 16, 64] {
+        let centre = p * k as f32;
+        // the search window covers the uncertainty left by the previous step
+        let half = if k == 4 { (k as f32 * 0.6).ceil() } else { 3.0 };
+        let (lo, hi) = (((centre - half).floor().max(2.0)) as usize, (centre + half).ceil() as usize);
+        if hi + 1 >= env.len() / 2 {
+            break;
+        }
+        let vals: Vec<f32> = (lo - 1..=hi + 1).map(acf).collect();
+        let Some(best) = (1..vals.len() - 1).max_by(|&a, &b| vals[a].partial_cmp(&vals[b]).unwrap()) else { break };
+        let (y0, y1, y2) = (vals[best - 1], vals[best], vals[best + 1]);
+        let denom = y0 - 2.0 * y1 + y2;
+        let frac = if denom.abs() > 1e-9 { (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+        p = ((lo - 1 + best) as f32 + frac) / k as f32;
+    }
+    // never wander off the coarse estimate
+    if (p / period - 1.0).abs() < 0.04 { p } else { period }
 }
 
 /// Ellis-style dynamic-programming beat tracker.
@@ -462,10 +806,13 @@ pub fn analyze(frames: &[Frame], hop: f32) -> SongMap {
         return SongMap { duration, ..Default::default() };
     }
     let env = onset_env(frames);
-    let period = tempo_period(&env, hop);
+    let period = refine_period(&env, tempo_period(&env, hop));
     let beats_f = track_beats(&env, period);
-    let bpm = 60.0 / (period * hop);
     let beats: Vec<f32> = beats_f.iter().map(|&b| b as f32 * hop).collect();
+    // the refined period is the most precise tempo we have; the beat mean is the cross-check
+    let bpm_period = 60.0 / (period * hop);
+    let bpm_beats = beats_bpm(&beats, 0.0, duration + 1.0).unwrap_or(bpm_period);
+    let bpm = snap_bpm(if (bpm_period / bpm_beats - 1.0).abs() < 0.01 { bpm_period } else { bpm_beats });
 
     // downbeat phase: low-band (kick) onset strength at every 4th beat
     let low = |i: usize| -> f32 {
@@ -483,7 +830,238 @@ pub fn analyze(frames: &[Frame], hop: f32) -> SongMap {
     let phrases: Vec<f32> = down_idx.iter().step_by(4).map(|&k| beats[k]).collect();
 
     let sections = segment_sections(frames, hop, &phrases, duration);
-    SongMap { bpm, beats, downbeats, phrases, sections, duration }
+    let key = detect_key(frames);
+    let keys = key_track(frames, hop, &sections, key);
+    let tempos = tempo_track(&beats, &sections, bpm);
+    let valid: Vec<&Frame> = frames.iter().filter(|f| f.valid).collect();
+    let nv = valid.len().max(1) as f32;
+    let rms = valid.iter().map(|f| f.rms).sum::<f32>() / nv;
+    let flux = valid.iter().map(|f| f.onset).sum::<f32>() / nv;
+    let (mut hi, mut all) = (0.0, 0.0);
+    for f in &valid {
+        hi += f.bands[8..].iter().sum::<f32>();
+        all += f.bands.iter().sum::<f32>();
+    }
+    let bright = hi / all.max(1e-6);
+    let mut mix = mix_profile(frames, hop, &downbeats, &sections);
+    mix.riddim = riddim_score(&mix, bpm, key.map(|k| k.conf).unwrap_or(0.0));
+    SongMap { bpm, beats, downbeats, phrases, sections, duration, key, keys, tempos, rms, flux, bright, mix }
+}
+
+/// Measures the loud sections bar by bar: band balance, rhythm grid, repetition, gaps and sub note.
+pub fn mix_profile(frames: &[Frame], hop: f32, downbeats: &[f32], sections: &[Section]) -> MixProfile {
+    let n = frames.len();
+    // loud sections: the drops; without a clear drop, whatever is close to the loudest section
+    let drop_len: f32 = sections.iter().filter(|s| s.kind == "drop").map(|s| s.end - s.start).sum();
+    let total = n as f32 * hop;
+    let peak = sections.iter().map(|s| s.energy).fold(0.0, f32::max);
+    let loud = |t: f32| -> bool {
+        match sections.iter().find(|s| t >= s.start && t < s.end) {
+            Some(s) if drop_len >= total * 0.15 => s.kind == "drop",
+            Some(s) => s.energy >= peak * 0.85,
+            None => false,
+        }
+    };
+    // linear magnitude per mix band for one frame (bands hold ln(1 + 100 * |X|) means)
+    let groups = |f: &Frame| -> [f32; MB] {
+        let mut g = [0f32; MB];
+        for b in 0..NB {
+            g[MIX_GROUP[b]] += f.bands[b].exp() - 1.0;
+        }
+        g
+    };
+    let mut share = [0f64; MB];
+    let (mut low, mut mid, mut high) = ([0f32; STEPS], [0f32; STEPS], [0f32; STEPS]);
+    let mut body_avg = [0f32; STEPS];
+    let mut bars: Vec<[f32; MB * STEPS]> = Vec::new();
+    let mut bar_time: Vec<usize> = Vec::new();
+    let mut sparse_sum = 0.0;
+    let mut notes = [0f32; 128];
+    let mut note_total = 0.0;
+    let mut chroma = [0f64; 12];
+    let (mut snare3, mut snare_all) = (0f32, 0f32);
+    let (mut hi_sum, mut all_sum) = (0f64, 0f64);
+    for (bi, w) in downbeats.windows(2).enumerate() {
+        let (t0, t1) = (w[0], w[1]);
+        if !loud(0.5 * (t0 + t1)) || t1 <= t0 {
+            continue;
+        }
+        let mut grid = [0f32; MB * STEPS];
+        let mut ok = true;
+        for s in 0..STEPS {
+            let a = ((t0 + (t1 - t0) * s as f32 / STEPS as f32) / hop) as usize;
+            let b = (((t0 + (t1 - t0) * (s + 1) as f32 / STEPS as f32) / hop) as usize).max(a + 1);
+            if b > n {
+                ok = false;
+                break;
+            }
+            let mut acc = [0f32; MB];
+            for f in &frames[a..b] {
+                let g = groups(f);
+                for k in 0..MB {
+                    acc[k] += g[k];
+                }
+                for (c, v) in chroma.iter_mut().zip(f.chroma.iter()) {
+                    *c += *v as f64;
+                }
+                hi_sum += f.bands[8..].iter().sum::<f32>() as f64;
+                all_sum += f.bands.iter().sum::<f32>() as f64;
+                if f.sub_mag > 0.0 && f.sub_hz > 0.0 {
+                    let note = (69.0 + 12.0 * (f.sub_hz / 440.0).log2()).round() as i32;
+                    if (0..128).contains(&note) {
+                        notes[note as usize] += f.sub_mag;
+                        note_total += f.sub_mag;
+                    }
+                }
+            }
+            for k in 0..MB {
+                grid[k * STEPS + s] = acc[k] / (b - a) as f32;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        for k in 0..MB {
+            for s in 0..STEPS {
+                share[k] += ((1.0 + grid[k * STEPS + s] / GROUP_SIZE[k]) as f64).ln();
+            }
+        }
+        // envelopes per range, scaled to the bar's own peak so quiet and loud bars count alike
+        let mut env = |ks: &[usize], out: &mut [f32; STEPS]| -> [f32; STEPS] {
+            let mut e = [0f32; STEPS];
+            for s in 0..STEPS {
+                e[s] = ks.iter().map(|&k| grid[k * STEPS + s]).sum();
+            }
+            let m = e.iter().cloned().fold(0.0, f32::max).max(1e-9);
+            for s in 0..STEPS {
+                e[s] /= m;
+                out[s] += e[s];
+            }
+            e
+        };
+        env(&[0, 1], &mut low);
+        env(&[2, 3], &mut mid);
+        env(&[4, 5], &mut high);
+        let body = env(&[1, 2, 3], &mut body_avg);
+        // snare range (mid + high-mid): rise into each beat; beat 3 is step 8
+        let hit = |st: usize| -> f32 {
+            let cur = grid[3 * STEPS + st] + grid[4 * STEPS + st];
+            let prev = grid[3 * STEPS + st - 1] + grid[4 * STEPS + st - 1];
+            (cur - prev).max(0.0)
+        };
+        let (h2, h3, h4) = (hit(4), hit(8), hit(12));
+        snare3 += h3;
+        snare_all += h2 + h3 + h4;
+        sparse_sum += body.iter().filter(|&&v| v < 0.35).count() as f32 / STEPS as f32;
+        // compressed, mean-removed grid: the bar's fingerprint for the repetition measure
+        let mut fp = [0f32; MB * STEPS];
+        let mut m = 0.0;
+        for i in 0..MB * STEPS {
+            fp[i] = (1.0 + grid[i]).ln();
+            m += fp[i];
+        }
+        m /= (MB * STEPS) as f32;
+        fp.iter_mut().for_each(|v| *v -= m);
+        bars.push(fp);
+        bar_time.push(bi);
+    }
+    let nb = bars.len();
+    if nb < 4 {
+        return MixProfile { sub_note: -1, ..Default::default() };
+    }
+    let cos = |a: &[f32; MB * STEPS], b: &[f32; MB * STEPS]| -> f32 {
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for i in 0..MB * STEPS {
+            ab += a[i] * b[i];
+            aa += a[i] * a[i];
+            bb += b[i] * b[i];
+        }
+        if aa > 1e-9 && bb > 1e-9 { ab / (aa * bb).sqrt() } else { 0.0 }
+    };
+    // riddim loops are one or two bars long: take whichever lag repeats better
+    let mut repetition = 0f32;
+    for lag in [1usize, 2] {
+        let (mut sum, mut cnt) = (0.0, 0);
+        for i in 0..nb.saturating_sub(lag) {
+            if bar_time[i + lag] == bar_time[i] + lag {
+                sum += cos(&bars[i], &bars[i + lag]);
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            repetition = repetition.max(sum / cnt as f32);
+        }
+    }
+    let st: f64 = share.iter().sum::<f64>().max(1e-12);
+    let mut bands = [0f32; MB];
+    for k in 0..MB {
+        bands[k] = (share[k] / st) as f32;
+    }
+    let norm = |v: &mut [f32; STEPS]| {
+        let m = v.iter().cloned().fold(0.0, f32::max).max(1e-9);
+        v.iter_mut().for_each(|x| *x /= m);
+    };
+    norm(&mut low);
+    norm(&mut mid);
+    norm(&mut high);
+    let (mut sub_note, mut sub_steady) = (-1, 0.0);
+    if note_total > 0.0 {
+        let top = (0..128).max_by(|&a, &b| notes[a].partial_cmp(&notes[b]).unwrap()).unwrap();
+        sub_note = top as i32;
+        sub_steady = (notes[top.saturating_sub(1)] + notes[top] + notes[(top + 1).min(127)]) / note_total;
+    }
+    MixProfile {
+        bands,
+        low,
+        mid,
+        high,
+        repetition: repetition.clamp(0.0, 1.0),
+        sparse: sparse_sum / nb as f32,
+        sub_note,
+        sub_steady,
+        stab: {
+            // spread of the averaged (not re-normalised) body envelope: 0 flat, 0.5 half on / half off
+            let m = body_avg.iter().sum::<f32>() / (STEPS as f32 * nb as f32);
+            let var = body_avg.iter().map(|v| (v / nb as f32 - m).powi(2)).sum::<f32>() / STEPS as f32;
+            (var.sqrt() * 2.0).clamp(0.0, 1.0)
+        },
+        atonal: {
+            let t: f64 = chroma.iter().sum();
+            if t > 1e-9 {
+                let h: f64 = chroma.iter().map(|&c| if c > 0.0 { -(c / t) * (c / t).ln() } else { 0.0 }).sum();
+                (h / (12f64).ln()) as f32
+            } else {
+                1.0
+            }
+        },
+        halftime: if snare_all > 1e-9 { snare3 / snare_all } else { 0.0 },
+        bright: (hi_sum / all_sum.max(1e-9)) as f32,
+        bars: nb as u32,
+        riddim: 0.0,
+    }
+}
+
+fn smoothstep(x: f32, a: f32, b: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much a song behaves like riddim, 0..1: half-time bass music around 140-150 BPM whose
+/// drops are gapped stabs over a steady sub note, with little melody. Tuned on a small set of
+/// reference songs; it also rates hard trap and minimal tearout highly, which mix alike.
+pub fn riddim_score(m: &MixProfile, bpm: f32, key_conf: f32) -> f32 {
+    if m.bars == 0 {
+        return 0.0;
+    }
+    // the tempo may have been read at half speed
+    let b = if bpm < 100.0 { bpm * 2.0 } else { bpm };
+    let tempo = if b <= 130.0 || b >= 160.0 { 0.0 } else { ((b - 130.0) / 8.0).min((160.0 - b) / 8.0).min(1.0) };
+    let gaps = smoothstep(m.sparse, 0.08, 0.32);
+    let sub = smoothstep(m.sub_steady, 0.40, 0.68);
+    let atonal = smoothstep(m.atonal, 0.978, 0.992);
+    let keyless = 1.0 - smoothstep(key_conf, 0.12, 0.30);
+    let bright = smoothstep(m.bright, 0.235, 0.275);
+    tempo * (0.30 * gaps + 0.25 * sub + 0.20 * atonal + 0.10 * keyless + 0.15 * bright)
 }
 
 /// Per-phrase profile (start, rms, kick, brightness) for inspection / tuning.
@@ -522,10 +1100,50 @@ impl SongMap {
             .map(|s| format!("{{\"start\":{:.3},\"end\":{:.3},\"energy\":{:.3},\"kind\":\"{}\"}}", s.start, s.end, s.energy, s.kind))
             .collect::<Vec<_>>()
             .join(",");
+        let key = match &self.key {
+            Some(k) => format!("\"key\":\"{}\",\"camelot\":\"{}\",\"keyConf\":{:.3},", k.name(), k.camelot(), k.conf),
+            None => String::new(),
+        };
+        let keys = self
+            .keys
+            .iter()
+            .map(|(t, k)| format!("{{\"t\":{t:.3},\"key\":\"{}\",\"camelot\":\"{}\"}}", k.name(), k.camelot()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let tempos = self.tempos.iter().map(|(t, b)| format!("{{\"t\":{t:.3},\"bpm\":{b:.2}}}")).collect::<Vec<_>>().join(",");
+        let m = &self.mix;
+        let mix = if m.bars == 0 {
+            String::new()
+        } else {
+            format!(
+                "\"riddim\":{:.3},\"mix\":{{\"bands\":[{}],\"low\":[{}],\"mid\":[{}],\"high\":[{}],\"rep\":{:.3},\"sparse\":{:.3},\"stab\":{:.3},\"atonal\":{:.4},\"halftime\":{:.3},\"bright\":{:.4},\"sub\":{},\"subSteady\":{:.3},\"bars\":{}}},",
+                m.riddim,
+                arr(&m.bands),
+                arr(&m.low),
+                arr(&m.mid),
+                arr(&m.high),
+                m.repetition,
+                m.sparse,
+                m.stab,
+                m.atonal,
+                m.halftime,
+                m.bright,
+                m.sub_note,
+                m.sub_steady,
+                m.bars
+            )
+        };
         format!(
-            "{{\"version\":2,\"bpm\":{:.2},\"duration\":{:.2},\"beats\":[{}],\"downbeats\":[{}],\"phrases\":[{}],\"sections\":[{}]}}",
+            "{{\"version\":4,\"bpm\":{:.2},\"duration\":{:.2},{}\"rms\":{:.5},\"flux\":{:.4},\"bright\":{:.4},{}\"keys\":[{}],\"tempos\":[{}],\"beats\":[{}],\"downbeats\":[{}],\"phrases\":[{}],\"sections\":[{}]}}",
             self.bpm,
             self.duration,
+            key,
+            self.rms,
+            self.flux,
+            self.bright,
+            mix,
+            keys,
+            tempos,
             arr(&self.beats),
             arr(&self.downbeats),
             arr(&self.phrases),
@@ -741,5 +1359,105 @@ mod tests {
         assert!(a.events.iter().any(|e| matches!(e, LiveEvent::Change { energy_up: true, .. })));
         let j = m.to_json();
         assert!(j.contains("\"bpm\":"));
+    }
+
+    fn analyse(pcm: &[f32], sr: u32) -> SongMap {
+        let mut a = SongAnalyzer::new(sr);
+        a.begin(0);
+        for (k, chunk) in pcm.chunks(4096).enumerate() {
+            a.push(chunk, (k * 4096) as i64 * 1_000_000 / sr as i64);
+        }
+        a.finish()
+    }
+
+    /// Chords (as MIDI notes) played one per bar at 120 BPM over a kick.
+    fn chords(sr: u32, bars: &[[i32; 3]]) -> Vec<f32> {
+        let bar = 2.0;
+        let n = (sr as f32 * bar * bars.len() as f32) as usize;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let notes = bars[((t / bar) as usize).min(bars.len() - 1)];
+                let kick = (-(t % 0.5) * 30.0).exp() * (t * 60.0 * std::f32::consts::TAU).sin();
+                let tone: f32 = notes
+                    .iter()
+                    .map(|&m| {
+                        let f = 440.0 * 2f32.powf((m - 69) as f32 / 12.0);
+                        (t * f * std::f32::consts::TAU).sin() + 0.4 * (t * 2.0 * f * std::f32::consts::TAU).sin()
+                    })
+                    .sum();
+                kick * 0.4 + tone * 0.12
+            })
+            .collect()
+    }
+
+    #[test]
+    fn detects_major_and_minor_keys() {
+        let sr = 44100;
+        // C major: C  F  G  Am
+        let c_major = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [57, 60, 64]];
+        let bars: Vec<[i32; 3]> = (0..24).map(|i| c_major[i % 4]).collect();
+        let m = analyse(&chords(sr, &bars), sr);
+        let k = m.key.expect("key");
+        assert_eq!((k.name().as_str(), k.camelot().as_str()), ("C", "8B"), "{k:?}");
+        // A minor: Am  Dm  E  Am
+        let a_minor = [[57, 60, 64], [62, 65, 69], [64, 68, 71], [57, 60, 64]];
+        let bars: Vec<[i32; 3]> = (0..24).map(|i| a_minor[i % 4]).collect();
+        let m = analyse(&chords(sr, &bars), sr);
+        let k = m.key.expect("key");
+        assert_eq!((k.name().as_str(), k.camelot().as_str()), ("Am", "8A"), "{k:?}");
+        assert_eq!(m.keys.len(), 1, "no key change expected: {:?}", m.keys);
+        assert_eq!(m.tempos.len(), 1, "steady tempo expected: {:?}", m.tempos);
+        assert!(m.to_json().contains("\"camelot\":\"8A\""));
+    }
+
+    #[test]
+    fn riddim_score_needs_the_tempo_and_the_character() {
+        let riddim = MixProfile { sparse: 0.4, sub_steady: 0.8, atonal: 0.995, bright: 0.29, bars: 64, ..Default::default() };
+        let melodic = MixProfile { sparse: 0.02, sub_steady: 0.3, atonal: 0.97, bright: 0.2, bars: 64, ..Default::default() };
+        assert!(riddim_score(&riddim, 145.0, 0.02) > 0.9);
+        // read at half speed, still the same song
+        assert!(riddim_score(&riddim, 72.5, 0.02) > 0.9);
+        // the same character at a house tempo is not riddim
+        assert_eq!(riddim_score(&riddim, 126.0, 0.02), 0.0);
+        assert!(riddim_score(&melodic, 145.0, 0.3) < 0.1);
+        assert_eq!(riddim_score(&MixProfile::default(), 145.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn mix_profile_finds_the_gaps_and_the_sub_note() {
+        // 140 BPM: a 55 Hz (A1, MIDI 33) sub all the time, mid stabs on the beats only
+        let sr = 22050u32;
+        let beat = 60.0 / 140.0;
+        let n = (sr as f32 * 60.0) as usize;
+        let pcm: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let in_beat = (t % beat) / beat;
+                let sub = 0.3 * (std::f32::consts::TAU * 55.0 * t).sin();
+                let stab = if in_beat < 0.25 { 0.3 * (std::f32::consts::TAU * 400.0 * t).sin() * (1.0 - in_beat * 4.0) } else { 0.0 };
+                let click = if in_beat < 0.02 { 0.5 } else { 0.0 };
+                sub + stab + click
+            })
+            .collect();
+        let m = analyse(&pcm, sr);
+        assert!(m.mix.bars > 8, "bars {}", m.mix.bars);
+        assert_eq!(m.mix.sub_note, 33);
+        assert!(m.mix.sub_steady > 0.9);
+        assert!(m.mix.repetition > 0.8, "repetition {}", m.mix.repetition);
+        assert!((m.mix.bands.iter().sum::<f32>() - 1.0).abs() < 0.01);
+        assert!(m.to_json().contains("\"version\":4"));
+        assert!(m.to_json().contains("\"mix\":{"));
+    }
+
+    #[test]
+    fn camelot_wheel() {
+        let k = |tonic, minor| Key { tonic, minor, conf: 1.0 }.camelot();
+        assert_eq!(k(7, false), "9B"); // G
+        assert_eq!(k(11, false), "1B"); // B
+        assert_eq!(k(5, false), "7B"); // F
+        assert_eq!(k(4, true), "9A"); // Em
+        assert_eq!(k(8, true), "1A"); // G#m
+        assert_eq!(k(2, true), "7A"); // Dm
     }
 }

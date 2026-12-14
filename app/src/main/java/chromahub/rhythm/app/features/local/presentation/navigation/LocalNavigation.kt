@@ -327,6 +327,10 @@ sealed class Screen(val route: String) {
     object ReRhythm : Screen("rerhythm")
     object Equalizer : Screen("equalizer")
     object Visualizer : Screen("visualizer")
+    object AutoDj : Screen("autodj?playlistId={playlistId}") {
+        fun createRoute(playlistId: String? = null) =
+            if (playlistId.isNullOrEmpty()) "autodj" else "autodj?playlistId=${android.net.Uri.encode(playlistId)}"
+    }
 }
 
 // Streaming detail/service routes hosted inside the unified navigation shell.
@@ -1213,7 +1217,12 @@ private fun LocalNavigationContent(
                 )
             }
             val safeIndex = startIndex.coerceIn(0, mappedQueue.lastIndex)
-            viewModel.playSongFromSearch(mappedQueue[safeIndex], mappedQueue)
+            if (chromahub.rhythm.app.autodj.AutoDjSession.isMix(mappedQueue.map { it.id })) {
+                // an Auto DJ mix is played in its planned order even when shuffle is switched on
+                viewModel.playQueue(mappedQueue, enableShuffle = false, startIndex = safeIndex)
+            } else {
+                viewModel.playSongFromSearch(mappedQueue[safeIndex], mappedQueue)
+            }
             navController.navigate(Screen.Player.route) {
                 launchSingleTop = true
             }
@@ -2527,6 +2536,54 @@ private fun LocalNavigationContent(
                 }
 
                 composable(
+                    route = Screen.AutoDj.route,
+                    arguments = listOf(
+                        navArgument("playlistId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    ),
+                    enterTransition = { fadeIn(animationSpec = tween(350)) },
+                    exitTransition = { fadeOut(animationSpec = tween(250)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(250)) }
+                ) { backStackEntry ->
+                    val autoDjScope = rememberCoroutineScope()
+                    chromahub.rhythm.app.autodj.AutoDjScreen(
+                        musicViewModel = viewModel,
+                        library = displaySongs,
+                        playlists = displayPlaylists,
+                        initialPlaylistId = backStackEntry.arguments?.getString("playlistId"),
+                        onSourceSelected = { id ->
+                            if (id in streamingPlaylistIds) {
+                                autoDjScope.launch { streamingMusicViewModel.loadPlaylist(id) }
+                            }
+                        },
+                        onPlayMix = { mix ->
+                            navController.popBackStack()
+                            if (mix.isNotEmpty() && mix.all { it.id in streamingSongIds }) {
+                                // resolves fresh stream URLs, then plays through the shared player
+                                playStreamingMappedQueue(mix, 0, false)
+                            } else {
+                                viewModel.playQueue(mix, enableShuffle = false, startIndex = 0)
+                                navController.navigate(Screen.Player.route) { launchSingleTop = true }
+                            }
+                        },
+                        onSaveMix = { name, mix ->
+                            val streamingMix = mix.mapNotNull { streamingSongById[it.id] }
+                            if (streamingMix.size == mix.size) {
+                                streamingMusicViewModel.createPlaylist(name, streamingMix)
+                            } else {
+                                viewModel.createPlaylist(name, mix, showSnackbar = { msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                })
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
                     route = Screen.TunerViper.route,
                     enterTransition = {
                         fadeIn(animationSpec = tween(300)) +
@@ -3494,6 +3551,9 @@ private fun LocalNavigationContent(
                         musicViewModel = viewModel,
                         playlist = localPlaylist,
                         isStreamingPlaylist = true,
+                        onAutoDj = {
+                            navController.navigate(Screen.AutoDj.createRoute(playlistId)) { launchSingleTop = true }
+                        },
                         availableSongsPool = streamingMappedSongs,
                         onAddSongs = { localSongsToAdd ->
                             val streamingSongsToAdd = localSongsToAdd.mapNotNull { streamingSongById[it.id] }
@@ -4225,6 +4285,9 @@ private fun LocalNavigationContent(
                             onShufflePlay = {
                                 // Play shuffled playlist songs using the proper shuffled playlist playback
                                 onPlayPlaylistShuffled(playlist)
+                            },
+                            onAutoDj = {
+                                navController.navigate(Screen.AutoDj.createRoute(playlist.id)) { launchSingleTop = true }
                             },
                             onSongClick = onPlaySong,
                             onPlaySongFromPlaylist = { song, playlistSongs ->

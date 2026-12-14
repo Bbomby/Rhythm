@@ -6,8 +6,48 @@
 use crate::audio::{AudioFrame, SPECTRUM_BINS, WAVE_SAMPLES};
 use glow::HasContext;
 
-pub const STYLE_COUNT: i32 = 10;
-pub const STYLE_NAMES: [&str; 10] = ["Bars", "LED bars", "Scope", "Dual scope", "Radial", "Waterfall", "Meters", "Starfield", "Plasma", "Aurora"];
+pub const STYLE_COUNT: i32 = 20;
+
+/// Raymarched scenes: far heavier per pixel than the flat styles, so they render at a reduced,
+/// self-adjusting resolution (see `scene_scale` in jni_api).
+pub fn is_heavy(style: i32) -> bool {
+    (10..=16).contains(&style)
+}
+pub const STYLE_NAMES: [&str; 20] = [
+    "Bars", "LED bars", "Scope", "Dual scope", "Radial", "Waterfall", "Meters", "Starfield", "Plasma", "Aurora",
+    "Gullet", "Carcass", "Catacomb", "Reliquary", "Bound heart", "Chain hall", "Flesh engine", "Watcher", "Bleed", "Razor line",
+];
+
+/// Styles from index 10 on: original biomechanical-horror scenes. Most are raymarched
+/// (they share `scenes/lib.glsl` + `scenes/main.glsl`); the last three are flat.
+const SCENE_EXTRA: &str = include_str!("scenes/extra.glsl");
+const SCENE_LIB: &str = include_str!("scenes/lib.glsl");
+const SCENE_MAIN: &str = include_str!("scenes/main.glsl");
+const SCENES: [&str; 10] = [
+    include_str!("scenes/gullet.glsl"),
+    include_str!("scenes/carcass.glsl"),
+    include_str!("scenes/catacomb.glsl"),
+    include_str!("scenes/reliquary.glsl"),
+    include_str!("scenes/boundheart.glsl"),
+    include_str!("scenes/chainhall.glsl"),
+    include_str!("scenes/fleshengine.glsl"),
+    include_str!("scenes/eye.glsl"),
+    include_str!("scenes/bleed.glsl"),
+    include_str!("scenes/wire.glsl"),
+];
+
+/// Full fragment shader for a style.
+pub fn style_source(style: usize) -> String {
+    if style < STYLES.len() {
+        return format!("{HEAD}\n{SCENE_EXTRA}\n{}", STYLES[style]);
+    }
+    let s = SCENES[(style - STYLES.len()).min(SCENES.len() - 1)];
+    if s.contains("//@lib") {
+        format!("{HEAD}\n{SCENE_EXTRA}\n{}\n{SCENE_MAIN}", s.replace("//@lib", SCENE_LIB))
+    } else {
+        format!("{HEAD}\n{SCENE_EXTRA}\n{s}")
+    }
+}
 
 const NB: usize = 64;
 const NW: usize = 256;
@@ -183,6 +223,8 @@ pub struct ClassicAudio {
     pub hold: [f32; 2],
     hold_t: [f32; 2],
     pub lvl: [f32; 4],
+    /// travel (time weighted by bass), beat phase, kick envelope, beat count: the last three are set by the caller
+    pub sync: [f32; 4],
     edges: [usize; NB + 1],
 }
 
@@ -215,6 +257,7 @@ impl ClassicAudio {
             hold: [0.0; 2],
             hold_t: [0.0; 2],
             lvl: [0.0; 4],
+            sync: [0.0; 4],
             edges,
         }
     }
@@ -270,6 +313,7 @@ impl ClassicAudio {
         }
         let avg = |a: usize, b: usize, s: &[f32]| s[a..b].iter().sum::<f32>() / (b - a) as f32;
         self.lvl = [avg(0, 10, &self.spec), avg(10, 36, &self.spec), avg(36, NB, &self.spec), avg(0, NB, &self.spec)];
+        self.sync[0] += dt * (0.35 + 1.3 * self.lvl[0]);
     }
 }
 
@@ -281,6 +325,7 @@ struct StyleProg {
     wave: Option<glow::NativeUniformLocation>,
     wave2: Option<glow::NativeUniformLocation>,
     lvl: Option<glow::NativeUniformLocation>,
+    sync: Option<glow::NativeUniformLocation>,
     meter: Option<glow::NativeUniformLocation>,
     hold: Option<glow::NativeUniformLocation>,
     c1: Option<glow::NativeUniformLocation>,
@@ -325,7 +370,7 @@ impl ClassicRenderer {
     unsafe fn prog(&mut self, style: usize) -> Option<&StyleProg> {
         if self.progs[style].is_none() {
             let gl = &self.gl;
-            let src = format!("{HEAD}\n{}", STYLES[style]);
+            let src = style_source(style);
             let fs = gl.create_shader(glow::FRAGMENT_SHADER).ok()?;
             gl.shader_source(fs, &src);
             gl.compile_shader(fs);
@@ -349,6 +394,7 @@ impl ClassicRenderer {
                 wave: l("u_wave"),
                 wave2: l("u_wave2"),
                 lvl: l("u_lvl"),
+                sync: l("u_sync"),
                 meter: l("u_meter"),
                 hold: l("u_hold"),
                 c1: l("u_c1"),
@@ -406,6 +452,7 @@ impl ClassicRenderer {
                 gl.uniform_1_f32_slice(sp.wave.as_ref(), &au.wave);
                 gl.uniform_1_f32_slice(sp.wave2.as_ref(), &au.wave2);
                 gl.uniform_4_f32_slice(sp.lvl.as_ref(), &au.lvl);
+                gl.uniform_4_f32_slice(sp.sync.as_ref(), &au.sync);
                 gl.uniform_2_f32(sp.meter.as_ref(), au.meter[0], au.meter[1]);
                 gl.uniform_2_f32(sp.hold.as_ref(), au.hold[0], au.hold[1]);
                 gl.uniform_3_f32_slice(sp.c1.as_ref(), &palette[0]);
@@ -438,8 +485,8 @@ impl ClassicRenderer {
 /// GLSL sources for offline validation (milkcheck / tests).
 pub fn all_sources() -> Vec<(String, String)> {
     let mut v = vec![("classic.vert".to_string(), VS.to_string())];
-    for (i, s) in STYLES.iter().enumerate() {
-        v.push((format!("classic_{i}.frag"), format!("{HEAD}\n{s}")));
+    for i in 0..STYLE_COUNT as usize {
+        v.push((format!("classic_{i}.frag"), style_source(i)));
     }
     v
 }

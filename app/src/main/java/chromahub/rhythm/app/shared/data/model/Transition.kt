@@ -47,5 +47,14 @@ data class TransitionSettings(
     val isManualSkip: Boolean = false,
     val isSkipPrevious: Boolean = false,
     val tempoRatio: Float = 1.0f,
-    val useBassSwap: Boolean = false
+    val useBassSwap: Boolean = false,
+    /**
+     * Layered blend: the incoming song comes up in the first quarter, both play together through
+     * the middle, and the outgoing song leaves in the last quarter. The bass and the top end are
+     * each given to one song at a time so the two do not pile up.
+     */
+    val layered: Boolean = false,
+    /** Layered blends: the outgoing song keeps the bass (and/or the top end) until the last quarter. */
+    val lowsFromOutgoing: Boolean = false,
+    val highsFromOutgoing: Boolean = false
 )

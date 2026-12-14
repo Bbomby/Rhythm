@@ -97,6 +97,8 @@ class RhythmPlayerEngine(
     private val appContext: Context = context.applicationContext ?: context
     companion object {
         private const val TAG = "RhythmPlayerEngine"
+        /** Level of each song while a layered blend holds both up (about -1.5 dB, leaving room for the sum). */
+        private const val LAYERED_HOLD = 0.84f
         private const val PREF_OFFLOAD_FAILED_FINGERPRINT = "offload_failed_build_fingerprint"
     }
 
@@ -980,6 +982,19 @@ class RhythmPlayerEngine(
      * 4. Pauses and resumes both players synchronously if user pauses during transition
      * 5. Releases outgoing player and resets it fresh for subsequent transitions
      */
+    /**
+     * Level of the incoming song in a layered blend (the outgoing one mirrors it): up to
+     * [LAYERED_HOLD] over the first quarter, held while both play, to full over the last quarter.
+     */
+    private fun layeredVolumeIn(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return when {
+            p < 0.25f -> LAYERED_HOLD * kotlin.math.sin(p / 0.25f * (Math.PI / 2.0)).toFloat()
+            p < 0.75f -> LAYERED_HOLD
+            else -> LAYERED_HOLD + (1f - LAYERED_HOLD) * kotlin.math.sin((p - 0.75f) / 0.25f * (Math.PI / 2.0)).toFloat()
+        }
+    }
+
     private suspend fun performOverlapTransition(settings: TransitionSettings) {
         if (playerB.mediaItemCount == 0) {
             playerA.volume = userVolume
@@ -1204,9 +1219,15 @@ class RhythmPlayerEngine(
                 val applyTempoSync = !settings.isManualSkip &&
                     kotlin.math.abs(settings.tempoRatio - 1.0f) in 0.002f..0.06f
 
+                // layered blends hold both songs up, so each band changes hands at a quarter point
+                val layered = settings.layered && useBassSwap
+                val bassSwapAt = if (!layered) 0.48f else if (settings.lowsFromOutgoing) 0.75f else 0.25f
+                val topSwapAt = if (settings.highsFromOutgoing) 0.75f else 0.25f
+                var topSwapped = false
                 if (useBassSwap) {
                     incomingDeckEq?.setBassCut(true)
                     outgoingDeckEq?.resetCutImmediately()
+                    if (layered) incomingDeckEq?.setTopCut(true)
                 }
                 if (applyTempoSync) {
                     preTempoSyncPlaybackParameters = basePlaybackParams
@@ -1239,10 +1260,15 @@ class RhythmPlayerEngine(
                     if (!transitionRunning) break
 
                     val progress = (elapsed.toFloat() / fadeDuration).coerceIn(0f, 1f)
-                    if (useBassSwap && !bassSwapped && progress >= 0.48f) {
+                    if (useBassSwap && !bassSwapped && progress >= bassSwapAt) {
                         outgoingDeckEq?.setBassCut(true)
                         incomingDeckEq?.setBassCut(false)
                         bassSwapped = true
+                    }
+                    if (layered && !topSwapped && progress >= topSwapAt) {
+                        outgoingDeckEq?.setTopCut(true)
+                        incomingDeckEq?.setTopCut(false)
+                        topSwapped = true
                     }
                     if (applyTempoSync && progress >= 0.5f) {
                         val relaxT = ((progress - 0.5f) * 2f).coerceIn(0f, 1f)
@@ -1252,8 +1278,8 @@ class RhythmPlayerEngine(
                             basePlaybackParams.pitch
                         )
                     }
-                    val volIn = calculateVolumeIn(progress, settings.curveIn) * targetVolume
-                    val volOut = calculateVolumeOut(progress, settings.curveOut) * targetVolume
+                    val volIn = (if (layered) layeredVolumeIn(progress) else calculateVolumeIn(progress, settings.curveIn)) * targetVolume
+                    val volOut = (if (layered) layeredVolumeIn(1f - progress) else calculateVolumeOut(progress, settings.curveOut)) * targetVolume
 
                     playerA.volume = volIn.coerceIn(0f, targetVolume)
                     playerB.volume = if (outgoingDeckFinished) 0f else volOut.coerceIn(0f, targetVolume)

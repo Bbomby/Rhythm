@@ -3517,6 +3517,44 @@
     <!-- Visualizer -->
     <string name="visualizer">Visualizer</string>
     <string name="visualizer_menu_desc">MilkDrop-style visuals</string>
+
+    <!-- Auto DJ -->
+    <string name="autodj_title">Auto DJ</string>
+    <string name="autodj_menu_desc">Generate a beat-matched mix</string>
+    <string name="autodj_intro">Builds a mix from your music: songs are ordered by tempo, key and energy, then blended on their phrases, the way a DJ would.</string>
+    <string name="autodj_unavailable">Auto DJ needs the audio analysis engine, which is not available in this build.</string>
+    <string name="autodj_source">Pick songs from</string>
+    <string name="autodj_length">Length</string>
+    <string name="autodj_minutes">%1$d min</string>
+    <string name="autodj_energy">Energy</string>
+    <string name="autodj_arc_wave">Waves</string>
+    <string name="autodj_arc_build">Build up</string>
+    <string name="autodj_arc_steady">Steady</string>
+    <string name="autodj_arc_cool">Cool down</string>
+    <string name="autodj_blend">Longest blend</string>
+    <string name="autodj_bars">%1$d bars</string>
+    <string name="autodj_harmonic">Mix in key</string>
+    <string name="autodj_harmonic_desc">Prefer songs whose keys go together</string>
+    <string name="autodj_from_current">Start from the current song</string>
+    <string name="autodj_generate">Generate mix</string>
+    <string name="autodj_regenerate">Generate another</string>
+    <string name="autodj_preparing">Preparing…</string>
+    <string name="autodj_analysing">Analysing songs: %1$d of %2$d</string>
+    <string name="autodj_failed">Could not generate a mix. %1$s</string>
+    <string name="autodj_too_few">Not enough songs in %1$s could be analysed to build a mix. Auto DJ needs local files between 45 seconds and 15 minutes long.</string>
+    <string name="autodj_summary">%1$d songs · about %2$d min · from %3$s</string>
+    <string name="autodj_skipped">%1$d songs could not be analysed and were left out.</string>
+    <string name="autodj_play">Play mix</string>
+    <string name="autodj_save">Save as playlist</string>
+    <string name="autodj_playlist_name">Auto DJ · %1$s</string>
+    <string name="autodj_saved">Saved as “%1$s”</string>
+    <string name="autodj_bpm">%1$d BPM</string>
+    <string name="autodj_blend_plain">%1$d-bar blend</string>
+    <string name="autodj_riddim">Riddim %1$d%%</string>
+    <string name="autodj_pairing">%1$d%% match · lows: %2$s · mids: %3$s · highs: %4$s</string>
+    <string name="autodj_pair_this">this song</string>
+    <string name="autodj_pair_next">next song</string>
+    <string name="autodj_blend_tempo">%1$d-bar blend · next song %2$s%% tempo</string>
     <string name="visualizer_reactive_artwork">Audio-reactive artwork</string>
     <string name="visualizer_reactive_artwork_desc">Album art pulses and glows with the music</string>
     <string name="visualizer_reactive_style">Reactive style</string>

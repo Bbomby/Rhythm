@@ -209,6 +209,8 @@ fun PlaylistDetailScreen(
     onPlayerClick: () -> Unit,
     onPlayAll: () -> Unit,
     onShufflePlay: () -> Unit = {},
+    /** Opens Auto DJ with this playlist as the source; null hides the button. */
+    onAutoDj: (() -> Unit)? = null,
     onSongClick: (Song) -> Unit,
     onPlaySongFromPlaylist: ((Song, List<Song>) -> Unit)? = null,
     onBack: () -> Unit,
@@ -1237,6 +1239,19 @@ fun PlaylistDetailScreen(
                         )
                     }
 
+                    if (onAutoDj != null && playlist.songs.size >= 4) {
+                        RhythmDetailActionButtonFullWidth(
+                            onClick = {
+                                HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
+                                onAutoDj()
+                            },
+                            type = RhythmButtonType.Tonal,
+                            icon = MaterialSymbolIcon("auto_awesome", filled = true),
+                            text = stringResource(R.string.autodj_title),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
                     if (onDownloadAll != null) {
                         DownloadAllActionButtonFullWidth(
                             songCount = playlist.songs.size,
@@ -1398,6 +1413,20 @@ fun PlaylistDetailScreen(
                                     fontWeight = FontWeight.Normal,
                                     contentDescription = stringResource(R.string.content_desc_shuffle_play)
                                 )
+
+                                if (onAutoDj != null && playlist.songs.size >= 4) {
+                                    RhythmDetailActionButtonFullWidth(
+                                        onClick = {
+                                            HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
+                                            onAutoDj()
+                                        },
+                                        type = RhythmButtonType.Tonal,
+                                        icon = MaterialSymbolIcon("auto_awesome", filled = true),
+                                        iconSize = 24.dp,
+                                        text = stringResource(R.string.autodj_title),
+                                        fontWeight = FontWeight.Normal
+                                    )
+                                }
 
                                 if (onDownloadAll != null) {
                                     DownloadAllActionButtonFullWidth(

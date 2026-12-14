@@ -128,6 +128,7 @@ fun ExtraControlBottomSheet(
     onPlaybackPitch: () -> Unit = {},
     onEqualizer: () -> Unit,
     onVisualizer: (() -> Unit)? = null,
+    onAutoDj: (() -> Unit)? = null,
     chromaticEnabled: Boolean = false,
     onToggleChromatic: (() -> Unit)? = null,
     onSleepTimer: () -> Unit,
@@ -272,6 +273,20 @@ fun ExtraControlBottomSheet(
                 onClick = {
                     HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
                     dismissAndDo { onToggleChromatic() }
+                }
+            ))
+        }
+
+        if (onAutoDj != null) {
+            add(ControlAction(
+                icon = MaterialSymbolIcon("graphic_eq", filled = true),
+                label = context.getString(R.string.autodj_title),
+                description = context.getString(R.string.autodj_menu_desc),
+                containerColor = secondary,
+                iconColor = onSecondary,
+                onClick = {
+                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                    dismissAndDo { onAutoDj() }
                 }
             ))
         }
