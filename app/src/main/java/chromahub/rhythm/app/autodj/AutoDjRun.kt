@@ -90,6 +90,7 @@ object AutoDjRun {
         options: AutoDjOptions,
         analyseAll: Boolean,
         sourceName: String,
+        cuesOnly: Boolean = false,
     ) {
         val app = context.applicationContext
         job?.cancel()
@@ -105,6 +106,7 @@ object AutoDjRun {
                     source = source,
                     options = options,
                     analyseAll = analyseAll,
+                    cuesOnly = cuesOnly,
                     onProgress = { p -> _state.update { if (it.running) it.advance(p, android.os.SystemClock.elapsedRealtime()) else it } },
                 )
                 _state.value = State(result = result, sourceName = sourceName)
@@ -150,6 +152,8 @@ object AutoDjRun {
         val p = st.progress
         if (p == null || p.total == 0) return context.getString(R.string.autodj_preparing)
         val base = context.getString(R.string.autodj_status_line, p.done, p.total, p.done * 100 / p.total)
+        // until the first pace window has passed there is only the quick start to go by
+        if (st.paceAtMs <= st.startedAtMs) return base
         val left = minutesLeft(p, st.paceDone, st.paceAtMs, android.os.SystemClock.elapsedRealtime()) ?: return base
         return base + context.getString(if (left <= 1) R.string.autodj_eta_soon else R.string.autodj_eta_min, left)
     }

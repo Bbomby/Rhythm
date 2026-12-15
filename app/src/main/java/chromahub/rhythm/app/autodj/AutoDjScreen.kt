@@ -81,6 +81,8 @@ fun AutoDjScreen(
     onSourceSelected: (playlistId: String) -> Unit,
     /** Plays the mix in order. The blends are already registered with [AutoDjSession]. */
     onPlayMix: (List<Song>) -> Unit,
+    /** Plays the mix and stays on this screen, where the playing song is shown with its cue points. */
+    onPlayMixHere: (List<Song>) -> Unit = onPlayMix,
     onSaveMix: (name: String, songs: List<Song>) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -133,7 +135,11 @@ fun AutoDjScreen(
     }
     val seedable = currentSong?.takeIf { TrackAnalysis.canAnalyse(it) }
 
-    fun generate() {
+    // Magic DJ: the mix starts playing by itself as soon as it is built
+    var playWhenBuilt by rememberSaveable { mutableStateOf(false) }
+
+    fun generate(cuesOnly: Boolean = false, magic: Boolean = false) {
+        playWhenBuilt = magic
         AutoDjRun.start(
             context = context,
             seed = seedable.takeIf { fromCurrent },
@@ -142,7 +148,18 @@ fun AutoDjScreen(
             // a playlist is analysed in full; the library is sampled so the first run stays short
             analyseAll = sourcePlaylist != null,
             sourceName = pickedName,
+            cuesOnly = cuesOnly,
         )
+    }
+    LaunchedEffect(result, progress) {
+        val r = result
+        if (playWhenBuilt && progress == null && r != null) {
+            playWhenBuilt = false
+            if (!r.cuesOnly && r.songs.size >= 2) {
+                AutoDjSession.start(r.mix, r.songs)
+                onPlayMixHere(r.songs)
+            }
+        }
     }
 
     FixedHeaderScreen(
@@ -166,6 +183,7 @@ fun AutoDjScreen(
             if (run.progress != null) {
                 stickyHeader(key = "run-status") { RunStatusBar(run) }
             }
+            item(key = "now-playing") { NowPlayingCues(musicViewModel) }
             item {
                 Text(
                     stringResource(R.string.autodj_intro),
@@ -275,13 +293,32 @@ fun AutoDjScreen(
                         )
                     }
                 } else {
-                    RhythmDetailActionButtonFullWidth(
-                        onClick = { generate() },
-                        type = if (result == null) RhythmButtonType.Filled else RhythmButtonType.Tonal,
-                        icon = MaterialSymbolIcon("auto_awesome", filled = true),
-                        text = stringResource(if (result == null) R.string.autodj_generate else R.string.autodj_regenerate),
-                        enabled = sourceSongs.any { TrackAnalysis.canAnalyse(it) },
-                    )
+                    val canRun = sourceSongs.any { TrackAnalysis.canAnalyse(it) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // builds the mix and plays it from start to finish
+                        RhythmDetailActionButtonFullWidth(
+                            onClick = { generate(magic = true) },
+                            type = RhythmButtonType.Filled,
+                            icon = MaterialSymbolIcon("auto_awesome", filled = true),
+                            text = stringResource(R.string.autodj_magic),
+                            enabled = canRun,
+                        )
+                        RhythmDetailActionButtonFullWidth(
+                            onClick = { generate() },
+                            type = RhythmButtonType.Tonal,
+                            icon = MaterialSymbolIcon("queue_music"),
+                            text = stringResource(if (result == null) R.string.autodj_generate else R.string.autodj_regenerate),
+                            enabled = canRun,
+                        )
+                        // for playing a set by hand: every song gets its cue points, nothing is ordered or blended
+                        RhythmDetailActionButtonFullWidth(
+                            onClick = { generate(cuesOnly = true) },
+                            type = RhythmButtonType.Tonal,
+                            icon = MaterialSymbolIcon("flag"),
+                            text = stringResource(R.string.autodj_cues_only),
+                            enabled = canRun,
+                        )
+                    }
                 }
             }
 
@@ -299,7 +336,7 @@ fun AutoDjScreen(
                     item {
                         Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                stringResource(R.string.autodj_summary, r.songs.size, (r.mix.durationMs / 60_000f).roundToInt(), sourceName),
+                                if (r.cuesOnly) stringResource(R.string.autodj_cues_summary, r.songs.size, sourceName) else stringResource(R.string.autodj_summary, r.songs.size, (r.mix.durationMs / 60_000f).roundToInt(), sourceName),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -312,11 +349,12 @@ fun AutoDjScreen(
                             }
                             RhythmDetailActionButtonFullWidth(
                                 onClick = {
-                                    AutoDjSession.start(r.mix, r.songs)
-                                    onPlayMix(r.songs)
+                                    // a cue-point set is played as it is, with no planned blends
+                                    if (r.cuesOnly) AutoDjSession.stop() else AutoDjSession.start(r.mix, r.songs)
+                                    onPlayMixHere(r.songs)
                                 },
                                 icon = MaterialSymbolIcon("play_arrow", filled = true),
-                                text = stringResource(R.string.autodj_play),
+                                text = stringResource(if (r.cuesOnly) R.string.autodj_play_set else R.string.autodj_play),
                             )
                             RhythmDetailActionButtonFullWidth(
                                 onClick = {
@@ -340,6 +378,7 @@ fun AutoDjScreen(
                             profile = r.mix.order[i],
                             energy = r.mix.energy[i],
                             blend = r.mix.blends.getOrNull(i),
+                            mixInMs = r.mix.blends.getOrNull(i - 1)?.startPositionMs,
                         )
                     }
                 }
@@ -356,6 +395,56 @@ private fun Label(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
     )
+}
+
+private fun formatClock(ms: Long): String = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+
+/**
+ * The song that is playing, laid out by its parts with its cue points: tap a part to jump to it.
+ * Shows what is coming ("Drop in 4") and, in a mix, where the next song comes in.
+ */
+@Composable
+private fun NowPlayingCues(musicViewModel: MusicViewModel) {
+    val song by musicViewModel.currentSong.collectAsState()
+    val position by musicViewModel.currentPositionMs.collectAsState()
+    val s = song ?: return
+    val sheet = rememberCueSheet(s.id) ?: return
+    val session by AutoDjSession.active.collectAsState()
+    val (mixIn, mixOut) = remember(session, s.id) { AutoDjSession.pointsFor(s.id) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(s.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOfNotNull(
+                        s.artist,
+                        s.genre?.takeIf { it.isNotBlank() },
+                        stringResource(R.string.autodj_bpm, (60_000f / sheet.beatMs).roundToInt()),
+                        "${formatClock(position)} / ${formatClock(sheet.durationMs)}",
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            sheet.countdown(position)?.let {
+                Spacer(Modifier.width(10.dp))
+                CueCountdownChip(it)
+            }
+        }
+        CueTimeline(sheet, height = 64.dp, positionMs = position, mixInMs = mixIn, mixOutMs = mixOut)
+        CueLabels(sheet, position) { musicViewModel.seekTo(it) }
+        PhraseMeter(sheet, position)
+    }
 }
 
 /** Where the running generation is, refreshed every few seconds so the time left keeps counting down. */
@@ -415,7 +504,8 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
 
 /** One song of the mix, with the blend that leads into the next one underneath. */
 @Composable
-private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float, blend: MixPlan?) {
+private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float, blend: MixPlan?, mixInMs: Long? = null) {
+    val sheet = rememberCueSheet(song.id)
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -440,6 +530,17 @@ private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // the song by its parts, with its cue points and where the mix enters and leaves it
+                if (sheet != null) {
+                    CueTimeline(
+                        sheet,
+                        modifier = Modifier.padding(top = 6.dp),
+                        height = 30.dp,
+                        mixInMs = mixInMs,
+                        mixOutMs = blend?.transitionPointMs,
+                        showTicks = false,
+                    )
+                }
                 // energy relative to the songs this mix was picked from
                 Box(
                     Modifier
@@ -468,6 +569,12 @@ private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float,
                     profile.camelot ?: "–",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.tertiary,
+                )
+                Text(
+                    listOfNotNull(song.genre?.takeIf { it.isNotBlank() }, formatClock(profile.durationMs)).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
                 if (profile.riddim >= 0.5f) {
                     Text(

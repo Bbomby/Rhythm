@@ -1,0 +1,220 @@
+/*
+ * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+package chromahub.rhythm.app.autodj
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import chromahub.rhythm.app.R
+
+/**
+ * The colour a part of a song is drawn in. Fixed hues, so a drop looks the same in every theme
+ * and the parts can be told apart at a glance; intro and outro stay neutral.
+ */
+@Composable
+internal fun cueColor(kind: String): Color = when (kind) {
+    "drop" -> Color(0xFFE5487D)
+    "build" -> Color(0xFFF0A63A)
+    "break" -> Color(0xFF35B8A6)
+    "intro", "outro" -> MaterialTheme.colorScheme.outline
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+internal fun cueLabel(kind: String): String = stringResource(
+    when (kind) {
+        "intro" -> R.string.cue_intro
+        "build" -> R.string.cue_build
+        "drop" -> R.string.cue_drop
+        "break" -> R.string.cue_break
+        "outro" -> R.string.cue_outro
+        else -> R.string.cue_part
+    },
+)
+
+/** The cue sheet of a song that has been analysed, or null. */
+@Composable
+internal fun rememberCueSheet(songId: String?): CueSheet? {
+    val context = LocalContext.current
+    return produceState<CueSheet?>(null, songId) {
+        value = songId?.let { TrackAnalysis.cached(context.applicationContext, it) }?.let(CuePoints::sheet)
+    }.value
+}
+
+/**
+ * A song laid out by its parts: each part is a block as tall as it is loud, with a marker at its
+ * start (a cue point), phrase ticks underneath, the play position, and where the mix enters and
+ * leaves the song.
+ *
+ * @param positionMs play position, or null when the song is not the one playing.
+ */
+@Composable
+internal fun CueTimeline(
+    sheet: CueSheet,
+    modifier: Modifier = Modifier,
+    height: Dp = 56.dp,
+    positionMs: Long? = null,
+    mixInMs: Long? = null,
+    mixOutMs: Long? = null,
+    showTicks: Boolean = true,
+) {
+    val colors = sheet.sections.map { cueColor(it.kind) }
+    val playhead = MaterialTheme.colorScheme.onSurface
+    val mixMark = MaterialTheme.colorScheme.error
+    val tick = MaterialTheme.colorScheme.outlineVariant
+    Canvas(modifier.fillMaxWidth().height(height)) {
+        val total = sheet.durationMs.coerceAtLeast(1).toFloat()
+        val markerH = size.height * 0.16f
+        val tickH = if (showTicks) size.height * 0.10f else 0f
+        val bodyTop = markerH + 2f
+        val bodyH = size.height - bodyTop - tickH
+        val mid = bodyTop + bodyH / 2f
+        val gap = 2f
+        sheet.sections.forEachIndexed { i, s ->
+            val x0 = s.startMs / total * size.width
+            val x1 = s.endMs / total * size.width
+            val played = positionMs != null && positionMs >= s.endMs
+            val h = bodyH * (0.28f + 0.72f * s.energy.coerceIn(0f, 1f))
+            drawRoundRect(
+                color = colors[i].copy(alpha = if (played) 0.38f else 0.9f),
+                topLeft = Offset(x0 + gap / 2f, mid - h / 2f),
+                size = Size((x1 - x0 - gap).coerceAtLeast(1f), h),
+                cornerRadius = CornerRadius(4f, 4f),
+            )
+            // cue marker: a small downward triangle at the start of the part
+            val w = markerH * 0.6f
+            drawPath(
+                Path().apply {
+                    moveTo(x0 - w, 0f)
+                    lineTo(x0 + w, 0f)
+                    lineTo(x0, markerH)
+                    close()
+                },
+                colors[i],
+            )
+        }
+        if (showTicks) {
+            for (p in sheet.phrasesMs) {
+                val x = p / total * size.width
+                drawLine(tick, Offset(x, size.height - tickH), Offset(x, size.height), strokeWidth = 1.5f)
+            }
+        }
+        for (m in listOfNotNull(mixInMs, mixOutMs)) {
+            val x = m / total * size.width
+            drawLine(mixMark, Offset(x, bodyTop), Offset(x, size.height - tickH), strokeWidth = 3f)
+        }
+        if (positionMs != null) {
+            val x = (positionMs / total).coerceIn(0f, 1f) * size.width
+            drawLine(playhead, Offset(x, 0f), Offset(x, size.height), strokeWidth = 3f)
+        }
+    }
+}
+
+/** The names of the parts under a [CueTimeline], each as wide as its part; tapping one jumps to it. */
+@Composable
+internal fun CueLabels(sheet: CueSheet, positionMs: Long?, onJump: ((Long) -> Unit)?) {
+    val total = sheet.durationMs.coerceAtLeast(1).toFloat()
+    val current = positionMs?.let { sheet.sectionAt(it) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        sheet.sections.forEach { s ->
+            val c = cueColor(s.kind)
+            val on = s === current
+            Box(
+                Modifier
+                    .weight(((s.endMs - s.startMs) / total).coerceAtLeast(0.02f))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.copy(alpha = if (on) 0.9f else 0.18f))
+                    .then(if (onJump != null) Modifier.clickable { onJump(s.startMs) } else Modifier)
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    cueLabel(s.kind),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) MaterialTheme.colorScheme.surface else c,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/** "Drop in 4" / "Drop ends in 7" (bars), coloured like the part it is about. */
+@Composable
+internal fun CueCountdownChip(c: CueCountdown) {
+    val color = cueColor(c.kind)
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            stringResource(if (c.endsCurrent) R.string.cue_ends_in else R.string.cue_starts_in, cueLabel(c.kind)),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(c.bars.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
+    }
+}
+
+/** Position in the phrase: which bar of 8 the song is in. */
+@Composable
+internal fun PhraseMeter(sheet: CueSheet, positionMs: Long) {
+    val phraseStart = sheet.phrasesMs.lastOrNull { it <= positionMs } ?: 0L
+    val beat = ((positionMs - phraseStart) / sheet.beatMs).toInt().coerceAtLeast(0)
+    val bar = (beat / 4) % 8
+    val color = cueColor(sheet.sectionAt(positionMs)?.kind ?: "")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(8) { i ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (i <= bar) color else MaterialTheme.colorScheme.surfaceVariant),
+                )
+            }
+        }
+        Text(
+            stringResource(R.string.cue_phrase_bar, bar + 1, 8),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

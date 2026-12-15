@@ -47,6 +47,25 @@ object AutoDjSession {
         return a.songs.size == songIds.size && a.songs.indices.all { a.songs[it].id == songIds[it] }
     }
 
+    @Volatile private var stayUntilMs = 0L
+
+    /** The next queue to start (within a few seconds) plays without opening the player screen. */
+    fun playWithoutOpeningPlayer() { stayUntilMs = android.os.SystemClock.elapsedRealtime() + 15_000 }
+
+    /** True once after [playWithoutOpeningPlayer]: the caller then leaves the screen as it is. */
+    fun consumeStayOnScreen(): Boolean {
+        val stay = android.os.SystemClock.elapsedRealtime() < stayUntilMs
+        stayUntilMs = 0L
+        return stay
+    }
+
+    /** Where [songId] is entered and left in the active mix (song time in ms), each null when not planned. */
+    fun pointsFor(songId: String): Pair<Long?, Long?> {
+        val a = _active.value ?: return null to null
+        val i = a.next[songId] ?: return null to null
+        return a.mix.blends.getOrNull(i - 1)?.startPositionMs to a.mix.blends.getOrNull(i)?.transitionPointMs
+    }
+
     /** The planned blend when [incomingId] directly follows [outgoingId] in the active mix. */
     fun blendFor(outgoingId: String, incomingId: String): MixPlan? {
         val a = _active.value ?: return null
@@ -60,7 +79,11 @@ object AutoDjSession {
 object AutoDj {
     data class Progress(val done: Int, val total: Int)
 
-    data class Result(val mix: AutoDjMix, val songs: List<Song>, val analysed: Int, val skipped: Int)
+    /**
+     * @param cuesOnly the songs were only given cue points: they are in their own order with no
+     *   blends planned, for someone who wants to mix the set by hand.
+     */
+    data class Result(val mix: AutoDjMix, val songs: List<Song>, val analysed: Int, val skipped: Int, val cuesOnly: Boolean = false)
 
     /** Songs analysed for the first time per run when picking from a large library. */
     private const val NEW_ANALYSIS_BUDGET = 60
@@ -80,6 +103,7 @@ object AutoDj {
         options: AutoDjOptions,
         analyseAll: Boolean,
         random: Random = Random.Default,
+        cuesOnly: Boolean = false,
         onProgress: (Progress) -> Unit = {},
     ): Result {
         val app = context.applicationContext
@@ -109,6 +133,18 @@ object AutoDj {
         TrackAnalysis.saveProfiles(app)
         val byId = profiles.associate { (s, p) -> p.songId to s }
         val seedProfile = seed?.let { s -> profiles.firstOrNull { it.first.id == s.id }?.second }
+        if (cuesOnly) {
+            // cue points only: the songs keep the order they came in, and nothing is blended for them
+            val order = profiles.map { it.second }
+            val ranks = AutoDjPlanner.energyRanks(order)
+            return Result(
+                mix = AutoDjMix(order, emptyList(), order.map { ranks.getValue(it.songId) }),
+                songs = profiles.map { it.first },
+                analysed = profiles.size,
+                skipped = pick.size - profiles.size,
+                cuesOnly = true,
+            )
+        }
         val mix = AutoDjPlanner.generate(seedProfile, profiles.map { it.second }, options, random)
         return Result(
             mix = mix,

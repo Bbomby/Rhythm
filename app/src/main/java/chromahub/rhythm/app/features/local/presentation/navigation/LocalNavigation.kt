@@ -1223,8 +1223,11 @@ private fun LocalNavigationContent(
             } else {
                 viewModel.playSongFromSearch(mappedQueue[safeIndex], mappedQueue)
             }
-            navController.navigate(Screen.Player.route) {
-                launchSingleTop = true
+            // the Auto DJ screen shows the playing song itself, so a mix started there stays there
+            if (!chromahub.rhythm.app.autodj.AutoDjSession.consumeStayOnScreen()) {
+                navController.navigate(Screen.Player.route) {
+                    launchSingleTop = true
+                }
             }
         }
         streamingMusicViewModel.setSeekHandlers(
@@ -2567,6 +2570,14 @@ private fun LocalNavigationContent(
                             } else {
                                 viewModel.playQueue(mix, enableShuffle = false, startIndex = 0)
                                 navController.navigate(Screen.Player.route) { launchSingleTop = true }
+                            }
+                        },
+                        onPlayMixHere = { mix ->
+                            if (mix.isNotEmpty() && mix.all { it.id in streamingSongIds }) {
+                                chromahub.rhythm.app.autodj.AutoDjSession.playWithoutOpeningPlayer()
+                                playStreamingMappedQueue(mix, 0, false)
+                            } else {
+                                viewModel.playQueue(mix, enableShuffle = false, startIndex = 0)
                             }
                         },
                         onSaveMix = { name, mix ->
