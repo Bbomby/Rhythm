@@ -87,6 +87,23 @@ data class MixPlan(
     val mashup: Boolean = false,
 )
 
+/**
+ * The effect for a blend on Auto. [needed] is what the pair calls for by itself (echo for beats that
+ * cannot be matched, reverb for two songs that fight, or nothing).
+ *
+ * Effects the user asked for are used on every blend they fit, in turn; the one the pair needs goes
+ * first when it is among them. Without any, the needed effect is used, or the nearest cover that is
+ * not ruled out.
+ */
+internal fun autoFx(needed: BlendFx, tempoMatched: Boolean, include: Set<BlendFx>, exclude: Set<BlendFx>, turn: Int): BlendFx {
+    // handing bands over needs both songs on the same beat
+    fun fits(fx: BlendFx) = tempoMatched || (fx != BlendFx.LOW_SWAP && fx != BlendFx.BAND_SWAP)
+    val asked = BlendFx.entries.filter { it != BlendFx.NONE && it in include && it !in exclude && fits(it) }
+    if (asked.isNotEmpty()) return if (needed in asked) needed else asked[turn.mod(asked.size)]
+    if (needed == BlendFx.NONE) return BlendFx.NONE
+    return listOf(needed, BlendFx.REVERB, BlendFx.FILTER_OUT, BlendFx.ECHO).firstOrNull { it !in exclude } ?: BlendFx.NONE
+}
+
 /** Which effects Auto DJ may put on its blends. */
 enum class BlendFxChoice {
     /** Echo where the beats cannot be matched, reverb where the two songs fight, nothing otherwise. */
@@ -235,7 +252,20 @@ object MixPoints {
      * whole number of phrases that fits both [a]'s outro and [b]'s intro. The blend starts on the
      * last phrase of [a]'s outro that still leaves room for it, so a long outro is played, not cut.
      */
-    fun plan(a: TrackProfile, b: TrackProfile, maxBars: Int = 8, fxChoice: BlendFxChoice = BlendFxChoice.AUTO, mashup: Boolean = false): MixPlan {
+    /**
+     * @param fxInclude with [fxChoice] on Auto: effects to use wherever they fit, taken in turn by [turn].
+     * @param fxExclude with [fxChoice] on Auto: effects never to use.
+     */
+    fun plan(
+        a: TrackProfile,
+        b: TrackProfile,
+        maxBars: Int = 8,
+        fxChoice: BlendFxChoice = BlendFxChoice.AUTO,
+        mashup: Boolean = false,
+        fxInclude: Set<BlendFx> = emptySet(),
+        fxExclude: Set<BlendFx> = emptySet(),
+        turn: Int = 0,
+    ): MixPlan {
         val tempoRatio = SmartTransitionPlanner.findSafeTempoRatio(a.bpm, b.bpm)
         val tempoMatched = abs(bestTempoRatio(a.bpm, b.bpm) - 1f) <= 0.06f
         // a mashup leaves a song when its first drop is over; it needs matched beats to sit on
@@ -288,11 +318,16 @@ object MixPoints {
             fxChoice == BlendFxChoice.LOW_SWAP -> if (tempoMatched) BlendFx.LOW_SWAP else BlendFx.NONE
             fxChoice == BlendFxChoice.BAND_SWAP -> if (tempoMatched) BlendFx.BAND_SWAP else BlendFx.NONE
             fxChoice == BlendFxChoice.FILTER_OUT -> BlendFx.FILTER_OUT
-            // beats that cannot be lined up: the echo covers the clash a straight fade would expose
-            !tempoMatched -> BlendFx.ECHO
-            // matched tempo but the two songs fight: wash one out as the other arrives
-            pairing != null && pairing.ratio < LOW_PAIRING -> BlendFx.REVERB
-            else -> BlendFx.NONE
+            else -> {
+                val needed = when {
+                    // beats that cannot be lined up: the echo covers the clash a straight fade would expose
+                    !tempoMatched -> BlendFx.ECHO
+                    // matched tempo but the two songs fight: wash one out as the other arrives
+                    pairing != null && pairing.ratio < LOW_PAIRING -> BlendFx.REVERB
+                    else -> BlendFx.NONE
+                }
+                autoFx(needed, tempoMatched, fxInclude, fxExclude, turn)
+            }
         }
         return MixPlan(
             transitionPointMs = point,

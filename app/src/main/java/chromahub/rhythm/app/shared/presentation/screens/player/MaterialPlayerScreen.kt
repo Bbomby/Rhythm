@@ -2984,6 +2984,14 @@ private fun MaterialPlayerPlaybackControls(
                     Spacer(modifier = Modifier.height(24.dp))
                 }
 
+                // cue points of the song, while an Auto DJ mix or cue-points set is playing
+                chromahub.rhythm.app.autodj.PlayerCueStrip(
+                    songId = song?.id,
+                    positionMs = currentTimeMs,
+                    modifier = Modifier.padding(horizontal = if (metrics.isTablet) 24.dp else 18.dp).padding(bottom = 8.dp),
+                    onSeek = { musicViewModel.seekTo(it) },
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -9,6 +9,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.sin
+import chromahub.rhythm.app.shared.data.model.BlendFx
 import kotlin.random.Random
 
 /** How the energy of a generated mix should move from start to finish. */
@@ -37,7 +38,38 @@ data class AutoDjOptions(
     val maxBlendBars: Int = 8,
     /** Echo and reverb on the blends. */
     val blendFx: BlendFxChoice = BlendFxChoice.AUTO,
+    /** Energy shapes to choose from, one per mix; empty means [arc]. */
+    val arcs: List<EnergyArc> = emptyList(),
+    /** Longest-blend lengths to choose from, one per blend; empty means [maxBlendBars]. */
+    val blendBarsChoices: List<Int> = emptyList(),
+    /** With [blendFx] on Auto: effects to use wherever they fit, taken in turn. */
+    val fxInclude: Set<BlendFx> = emptySet(),
+    /** With [blendFx] on Auto: effects never to use. */
+    val fxExclude: Set<BlendFx> = emptySet(),
 )
+
+/** What the user set on one option: left alone, asked for, or ruled out. */
+enum class Pick {
+    ANY, INCLUDE, EXCLUDE;
+
+    /** The next state when the option is tapped. */
+    fun next(): Pick = when (this) {
+        ANY -> INCLUDE
+        INCLUDE -> EXCLUDE
+        EXCLUDE -> ANY
+    }
+
+    companion object {
+        /**
+         * The options to choose from: the ones asked for, or when none is asked for, every one
+         * that is not ruled out. Empty when everything is ruled out.
+         */
+        fun <T> candidates(all: List<T>, picks: Map<T, Pick>): List<T> {
+            val asked = all.filter { picks[it] == INCLUDE }
+            return asked.ifEmpty { all.filter { picks[it] != EXCLUDE } }
+        }
+    }
+}
 
 /** A generated mix: songs in play order plus the blend planned between each pair. */
 data class AutoDjMix(
@@ -46,6 +78,8 @@ data class AutoDjMix(
     val blends: List<MixPlan>,
     /** Energy 0..1 of every song in [order], relative to the pool it was picked from. */
     val energy: List<Float>,
+    /** The energy shape the mix was built on. */
+    val arc: EnergyArc? = null,
 ) {
     /** Playing time once the blends overlap the songs. */
     val durationMs: Long
@@ -88,18 +122,19 @@ object AutoDjPlanner {
         val expected = (targetMs / meanLen).coerceIn(2.0, all.size.toDouble())
 
         val remaining = all.toMutableList()
-        val first = seed ?: pickStart(all, energy, options.arc, random)
+        val arc = if (options.arcs.isEmpty()) options.arc else options.arcs.random(random)
+        val first = seed ?: pickStart(all, energy, arc, random)
         remaining.remove(first)
         val seedEnergy = energy.getValue(first.songId)
 
-        val mashup = options.arc == EnergyArc.MASHUP
+        val mashup = arc == EnergyArc.MASHUP
         val order = mutableListOf(first)
         val blends = mutableListOf<MixPlan>()
         var played = (first.mixOutMs - 0L).coerceAtLeast(0)
         while (remaining.isNotEmpty() && played < targetMs) {
             val prev = order.last()
             val progress = (order.size / expected).toFloat().coerceIn(0f, 1f)
-            val want = targetEnergy(options.arc, progress, seedEnergy)
+            val want = targetEnergy(arc, progress, seedEnergy)
             val recentArtists = order.takeLast(3).map { it.artist.lowercase() }
             val next = remaining.minByOrNull { c ->
                 transitionCost(prev, c, options.harmonic || mashup, mashup) +
@@ -108,14 +143,15 @@ object AutoDjPlanner {
                     random.nextFloat() * 0.08f
             } ?: break
             remaining.remove(next)
-            val blend = MixPoints.plan(prev, next, options.maxBlendBars, options.blendFx, mashup)
+            val bars = if (options.blendBarsChoices.isEmpty()) options.maxBlendBars else options.blendBarsChoices.random(random)
+            val blend = MixPoints.plan(prev, next, bars, options.blendFx, mashup, options.fxInclude, options.fxExclude, turn = blends.size)
             blends += blend
             order += next
             // a mashup leaves most songs early, so it needs more of them to fill the same time
             val out = if (mashup && next.mashOutMs > 0) next.mashOutMs else next.mixOutMs
             played += (out - blend.startPositionMs).coerceAtLeast(0)
         }
-        return AutoDjMix(order, blends, order.map { energy.getValue(it.songId) })
+        return AutoDjMix(order, blends, order.map { energy.getValue(it.songId) }, arc)
     }
 
     /** Cost of mixing [a] into [b]: tempo gap first, then key. Lower is better. */

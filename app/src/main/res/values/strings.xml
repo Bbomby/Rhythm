@@ -3571,6 +3571,10 @@
     <string name="autodj_notice_ready_text">%1$d songs · about %2$d min. Open Auto DJ to play it.</string>
     <string name="autodj_notice_too_few">Not enough songs could be analysed to build a mix.</string>
     <string name="autodj_fx">Blend effects</string>
+    <string name="autodj_pick_hint">Tap an option to ask for it, tap again to rule it out (red), and once more to leave it to Auto. Auto uses everything that is not ruled out.</string>
+    <string name="autodj_pick_any">Auto</string>
+    <string name="autodj_pick_include">Asked for</string>
+    <string name="autodj_pick_exclude">Ruled out</string>
     <string name="autodj_fx_auto">Auto</string>
     <string name="autodj_fx_off">Off</string>
     <string name="autodj_fx_echo">Echo out</string>

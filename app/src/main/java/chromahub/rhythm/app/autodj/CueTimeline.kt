@@ -19,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -216,5 +219,38 @@ internal fun PhraseMeter(sheet: CueSheet, positionMs: Long) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Cue points on the player screen, for a song of the Auto DJ mix or cue-points set that is playing:
+ * the song by its parts with the play position and where the mix enters and leaves it, the part
+ * being played, and what comes next. Shows nothing for any other song.
+ */
+@Composable
+fun PlayerCueStrip(songId: String?, positionMs: Long, modifier: Modifier = Modifier, onSeek: (Long) -> Unit) {
+    val session by AutoDjSession.active.collectAsState()
+    val cueSet by AutoDjSession.cueSet.collectAsState()
+    val id = songId ?: return
+    val inMix = session?.next?.containsKey(id) == true
+    if (!inMix && id !in cueSet) return
+    val sheet = rememberCueSheet(id) ?: return
+    val (mixIn, mixOut) = remember(session, id) { AutoDjSession.pointsFor(id) }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val now = sheet.sectionAt(positionMs)
+            if (now != null) {
+                Text(
+                    cueLabel(now.kind),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cueColor(now.kind),
+                )
+            }
+            Box(Modifier.weight(1f))
+            sheet.countdown(positionMs)?.let { CueCountdownChip(it) }
+        }
+        CueTimeline(sheet, height = 40.dp, positionMs = positionMs, mixInMs = mixIn, mixOutMs = mixOut)
+        CueLabels(sheet, positionMs, onSeek)
     }
 }

@@ -26,6 +26,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextDecoration
+import chromahub.rhythm.app.shared.data.model.BlendFx
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -91,9 +96,10 @@ fun AutoDjScreen(
 
     var sourceId by rememberSaveable { mutableStateOf(initialPlaylistId ?: SOURCE_LIBRARY) }
     var minutes by rememberSaveable { mutableStateOf(60) }
-    var arc by rememberSaveable { mutableStateOf(EnergyArc.WAVE) }
-    var blendBars by rememberSaveable { mutableStateOf(8) }
-    var blendFx by rememberSaveable { mutableStateOf(BlendFxChoice.AUTO) }
+    // every option is left alone, asked for (tap) or ruled out (second tap); saved by name
+    var arcPicks by rememberSaveable { mutableStateOf(mapOf(EnergyArc.WAVE.name to Pick.INCLUDE.name)) }
+    var barPicks by rememberSaveable { mutableStateOf(mapOf("8" to Pick.INCLUDE.name)) }
+    var fxPicks by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var harmonic by rememberSaveable { mutableStateOf(true) }
     var fromCurrent by rememberSaveable { mutableStateOf(false) }
 
@@ -144,7 +150,16 @@ fun AutoDjScreen(
             context = context,
             seed = seedable.takeIf { fromCurrent },
             source = sourceSongs,
-            options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars, blendFx = blendFx),
+            options = AutoDjOptions(
+                targetMinutes = minutes,
+                harmonic = harmonic,
+                // everything ruled out leaves nothing to choose from: fall back to the usual
+                arcs = Pick.candidates(EnergyArc.entries, EnergyArc.entries.associateWith { pickOf(arcPicks, it.name) }),
+                blendBarsChoices = Pick.candidates(BLEND_BARS, BLEND_BARS.associateWith { pickOf(barPicks, it.toString()) }),
+                blendFx = BlendFxChoice.AUTO,
+                fxInclude = BlendFx.entries.filterTo(HashSet()) { pickOf(fxPicks, it.name) == Pick.INCLUDE },
+                fxExclude = BlendFx.entries.filterTo(HashSet()) { pickOf(fxPicks, it.name) == Pick.EXCLUDE },
+            ),
             // a playlist is analysed in full; the library is sampled so the first run stays short
             analyseAll = sourcePlaylist != null,
             sourceName = pickedName,
@@ -232,15 +247,15 @@ fun AutoDjScreen(
                         EnergyArc.COOL_DOWN to R.string.autodj_arc_cool,
                         EnergyArc.MASHUP to R.string.autodj_arc_mashup,
                     ).forEach { (a, label) ->
-                        FilterChip(selected = arc == a, onClick = { arc = a }, label = { Text(stringResource(label)) })
+                        PickChip(pickOf(arcPicks, a.name), stringResource(label)) { arcPicks = cycle(arcPicks, a.name) }
                     }
                 }
             }
             item {
                 Label(stringResource(R.string.autodj_blend))
                 ChipRow {
-                    listOf(4, 8, 16).forEach { b ->
-                        FilterChip(selected = blendBars == b, onClick = { blendBars = b }, label = { Text(stringResource(R.string.autodj_bars, b)) })
+                    BLEND_BARS.forEach { b ->
+                        PickChip(pickOf(barPicks, b.toString()), stringResource(R.string.autodj_bars, b)) { barPicks = cycle(barPicks, b.toString()) }
                     }
                 }
             }
@@ -248,17 +263,21 @@ fun AutoDjScreen(
                 Label(stringResource(R.string.autodj_fx))
                 ChipRow {
                     listOf(
-                        BlendFxChoice.AUTO to R.string.autodj_fx_auto,
-                        BlendFxChoice.OFF to R.string.autodj_fx_off,
-                        BlendFxChoice.ECHO to R.string.autodj_fx_echo,
-                        BlendFxChoice.REVERB to R.string.autodj_fx_reverb,
-                        BlendFxChoice.LOW_SWAP to R.string.autodj_fx_low_swap,
-                        BlendFxChoice.BAND_SWAP to R.string.autodj_fx_band_swap,
-                        BlendFxChoice.FILTER_OUT to R.string.autodj_fx_filter_out,
+                        BlendFx.ECHO to R.string.autodj_fx_echo,
+                        BlendFx.REVERB to R.string.autodj_fx_reverb,
+                        BlendFx.LOW_SWAP to R.string.autodj_fx_low_swap,
+                        BlendFx.BAND_SWAP to R.string.autodj_fx_band_swap,
+                        BlendFx.FILTER_OUT to R.string.autodj_fx_filter_out,
                     ).forEach { (c, label) ->
-                        FilterChip(selected = blendFx == c, onClick = { blendFx = c }, label = { Text(stringResource(label)) })
+                        PickChip(pickOf(fxPicks, c.name), stringResource(label)) { fxPicks = cycle(fxPicks, c.name) }
                     }
                 }
+                Text(
+                    stringResource(R.string.autodj_pick_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
             item {
                 SwitchRow(stringResource(R.string.autodj_harmonic), stringResource(R.string.autodj_harmonic_desc), harmonic) { harmonic = it }
@@ -350,7 +369,7 @@ fun AutoDjScreen(
                             RhythmDetailActionButtonFullWidth(
                                 onClick = {
                                     // a cue-point set is played as it is, with no planned blends
-                                    if (r.cuesOnly) AutoDjSession.stop() else AutoDjSession.start(r.mix, r.songs)
+                                    if (r.cuesOnly) AutoDjSession.startCueSet(r.songs) else AutoDjSession.start(r.mix, r.songs)
                                     onPlayMixHere(r.songs)
                                 },
                                 icon = MaterialSymbolIcon("play_arrow", filled = true),
@@ -394,6 +413,46 @@ private fun Label(text: String) {
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+    )
+}
+
+private val BLEND_BARS = listOf(4, 8, 16)
+
+private fun pickOf(picks: Map<String, String>, key: String): Pick =
+    picks[key]?.let { runCatching { Pick.valueOf(it) }.getOrNull() } ?: Pick.ANY
+
+private fun cycle(picks: Map<String, String>, key: String): Map<String, String> {
+    val next = pickOf(picks, key).next()
+    return if (next == Pick.ANY) picks - key else picks + (key to next.name)
+}
+
+/**
+ * An option with three states: left to Auto, asked for (highlighted), ruled out (red and struck
+ * through). Each tap moves to the next.
+ */
+@Composable
+private fun PickChip(pick: Pick, text: String, onClick: () -> Unit) {
+    val out = pick == Pick.EXCLUDE
+    val state = stringResource(
+        when (pick) {
+            Pick.ANY -> R.string.autodj_pick_any
+            Pick.INCLUDE -> R.string.autodj_pick_include
+            Pick.EXCLUDE -> R.string.autodj_pick_exclude
+        },
+    )
+    FilterChip(
+        selected = pick != Pick.ANY,
+        onClick = onClick,
+        label = { Text(text, textDecoration = if (out) TextDecoration.LineThrough else null) },
+        colors = if (out) {
+            FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        } else {
+            FilterChipDefaults.filterChipColors()
+        },
+        modifier = Modifier.semantics { stateDescription = state },
     )
 }
 

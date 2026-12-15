@@ -33,12 +33,25 @@ object AutoDjSession {
 
     val isActive: Boolean get() = _active.value != null
 
+    private val _cueSet = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Songs of the cue-points set being played by hand (no planned blends). */
+    val cueSet: StateFlow<Set<String>> = _cueSet.asStateFlow()
+
     fun start(mix: AutoDjMix, songs: List<Song>) {
+        _cueSet.value = emptySet()
         _active.value = Active(mix, songs)
+    }
+
+    /** A cue-points set is being played: its songs show their cue points, nothing is blended. */
+    fun startCueSet(songs: List<Song>) {
+        _active.value = null
+        _cueSet.value = songs.mapTo(HashSet()) { it.id }
     }
 
     fun stop() {
         _active.value = null
+        _cueSet.value = emptySet()
     }
 
     /** True when [songIds] is the active mix in its planned order: it must not be shuffled. */
