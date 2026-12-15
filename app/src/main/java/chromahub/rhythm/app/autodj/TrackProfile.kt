@@ -56,6 +56,12 @@ data class TrackProfile(
      * has no such point well before its outro, and is then left at [mixOutMs] as usual.
      */
     val mashOutMs: Long = -1,
+    /** Where the run-up to the first drop starts (its build), on a phrase; -1 without a drop. */
+    val dropInMs: Long = -1,
+    /** End of the last drop, on a phrase: everything after it is wind-down; -1 when unusable. */
+    val dropOutMs: Long = -1,
+    /** Share of the song that is drop, 0..1. */
+    val dropShare: Float = 0f,
 ) {
     val beatMs: Float get() = 60_000f / bpm.coerceAtLeast(1f)
 }
@@ -86,6 +92,23 @@ data class MixPlan(
     /** Mashup blend: the incoming song's intro and build play over the outgoing song's drums and bass. */
     val mashup: Boolean = false,
 )
+
+/** How a set moves between songs, beyond a plain outro-to-intro blend. */
+data class BlendStyle(
+    /** Come in on the build before the incoming song's first drop. */
+    val enterAtBuild: Boolean = false,
+    /** Leave a song when its last drop is over. */
+    val leaveAfterDrops: Boolean = false,
+    /** Leave a song when its first drop is over. */
+    val leaveAfterFirstDrop: Boolean = false,
+) {
+    /** Where [p] is left under this style when nothing else decides it. */
+    fun outPoint(p: TrackProfile): Long = when {
+        leaveAfterFirstDrop && p.mashOutMs > 0 -> p.mashOutMs
+        (leaveAfterFirstDrop || leaveAfterDrops) && p.dropOutMs > 0 -> p.dropOutMs
+        else -> p.mixOutMs
+    }
+}
 
 /**
  * The effect for a blend on Auto. [needed] is what the pair calls for by itself (echo for beats that
@@ -232,7 +255,33 @@ object MixPoints {
             riddim = map.riddim,
             mix = map.mix,
             mashOutMs = mashOut(map, ::snap, introEnd, mixOut, beatMs),
+            dropInMs = dropIn(map, ::snap, mixIn, beatMs),
+            dropOutMs = dropOut(map, ::snap, introEnd, mixOut, beatMs),
+            dropShare = if (total > 0) {
+                (map.sections.filter { it.kind == "drop" }.sumOf { (it.end - it.start).toDouble() } * 1000.0 / total).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            },
         )
+    }
+
+    /** Start of the build that leads into the first drop; without a build, 8 bars before the drop. */
+    private fun dropIn(map: SongMap, snap: (Long) -> Long, mixIn: Long, beatMs: Float): Long {
+        val i = map.sections.indexOfFirst { it.kind == "drop" }
+        if (i < 0) return -1
+        val lead = if (i > 0 && map.sections[i - 1].kind == "build") {
+            (map.sections[i - 1].start * 1000f).roundToLong()
+        } else {
+            (map.sections[i].start * 1000f).roundToLong() - (beatMs * 32).toLong()
+        }
+        return snap(lead).coerceAtLeast(mixIn)
+    }
+
+    /** End of the last drop, when that leaves at least 16 bars played and is not past the mix-out. */
+    private fun dropOut(map: SongMap, snap: (Long) -> Long, introEnd: Long, mixOut: Long, beatMs: Float): Long {
+        val last = map.sections.lastOrNull { it.kind == "drop" } ?: return -1
+        val t = snap((last.end * 1000f).roundToLong())
+        return if (t >= introEnd + (beatMs * 64).toLong() && t <= mixOut) t else -1
     }
 
     /**
@@ -265,14 +314,24 @@ object MixPoints {
         fxInclude: Set<BlendFx> = emptySet(),
         fxExclude: Set<BlendFx> = emptySet(),
         turn: Int = 0,
+        style: BlendStyle = BlendStyle(),
     ): MixPlan {
         val tempoRatio = SmartTransitionPlanner.findSafeTempoRatio(a.bpm, b.bpm)
         val tempoMatched = abs(bestTempoRatio(a.bpm, b.bpm) - 1f) <= 0.06f
         // a mashup leaves a song when its first drop is over; it needs matched beats to sit on
         val mash = mashup && tempoMatched && a.mashOutMs > 0
-        val outMs = if (mash) a.mashOutMs else a.mixOutMs
+        // drop-driven sets do not play a song out: they leave once its drops (or its first) are over
+        val dropOut = when {
+            style.leaveAfterFirstDrop && a.mashOutMs > 0 -> a.mashOutMs
+            style.leaveAfterFirstDrop || style.leaveAfterDrops -> a.dropOutMs
+            else -> -1
+        }
+        val early = !mash && dropOut > 0
+        val outMs = if (mash) a.mashOutMs else if (early) dropOut else a.mixOutMs
         val outBeats = (a.endMs - outMs) / a.beatMs
-        val inBeats = (b.introEndMs - b.mixInMs) / b.beatMs
+        // ... and come in on the run-up to the next drop, not at the top of the intro
+        val enter = style.enterAtBuild && b.dropInMs > b.mixInMs
+        val inBeats = ((if (enter) b.dropInMs else b.introEndMs) - b.mixInMs) / b.beatMs
         // beats that cannot be matched clash when layered: keep that blend short
         val pairing = pairing(a, b)
         // songs that fight each other get a short blend even when their tempos match
@@ -295,13 +354,18 @@ object MixPoints {
         val latest = a.endMs - durationMs + a.beatMs.roundToLong()
         val phraseMs = a.beatMs * BEATS_PER_PHRASE
         // out cue: the start of a real outro; without one, the last phrase that fits before the end
-        val point = if (mash || a.hasOutro) outMs else (a.outPhrasesMs.lastOrNull { it <= latest }
+        val point = if (mash || early || a.hasOutro) outMs else (a.outPhrasesMs.lastOrNull { it <= latest }
             ?: (a.mixOutMs + (floor((latest - a.mixOutMs) / phraseMs).coerceAtLeast(0f) * phraseMs).roundToLong()))
             .coerceAtLeast(a.mixOutMs)
         // in cue: the phrase that puts the end of the incoming intro (its build or drop) at the end
         // of the blend, so a long intro is not played in full after the outgoing song has left
         val wanted = b.introEndMs - (beats * b.beatMs).roundToLong()
-        val start = b.inPhrasesMs.minByOrNull { abs(it - wanted) }?.takeIf { it >= b.mixInMs } ?: b.mixInMs
+        val start = if (enter) {
+            // the blend ends as the build begins
+            (b.dropInMs - (beats * b.beatMs).roundToLong()).coerceAtLeast(b.mixInMs)
+        } else {
+            b.inPhrasesMs.minByOrNull { abs(it - wanted) }?.takeIf { it >= b.mixInMs } ?: b.mixInMs
+        }
         // a mashup layers every pair that does not outright clash; elsewhere only pairs that fit well
         val layered = tempoMatched && durationMs >= 6_000 && if (mash) {
             pairing == null || pairing.ratio >= LOW_PAIRING

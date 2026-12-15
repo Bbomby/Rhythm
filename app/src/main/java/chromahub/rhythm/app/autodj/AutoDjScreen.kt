@@ -246,6 +246,8 @@ fun AutoDjScreen(
                         EnergyArc.STEADY to R.string.autodj_arc_steady,
                         EnergyArc.COOL_DOWN to R.string.autodj_arc_cool,
                         EnergyArc.MASHUP to R.string.autodj_arc_mashup,
+                        EnergyArc.DROP_HEAVY to R.string.autodj_arc_drop_heavy,
+                        EnergyArc.NEVER_STOP to R.string.autodj_arc_never_stop,
                     ).forEach { (a, label) ->
                         PickChip(pickOf(arcPicks, a.name), stringResource(label)) { arcPicks = cycle(arcPicks, a.name) }
                     }

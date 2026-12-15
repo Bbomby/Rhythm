@@ -27,6 +27,16 @@ enum class EnergyArc {
      * left once its first drop is over, so the next song's build rides on the current one's drums.
      */
     MASHUP,
+    /**
+     * Drop after drop: the hardest songs, entered on the build before their first drop and left
+     * when their last drop is over, so no intro or outro is played out.
+     */
+    DROP_HEAVY,
+    /**
+     * Never lets up: high energy throughout, into the next build as soon as a song's first drop
+     * is over, with an effect on every blend.
+     */
+    NEVER_STOP,
 }
 
 data class AutoDjOptions(
@@ -128,31 +138,42 @@ object AutoDjPlanner {
         val seedEnergy = energy.getValue(first.songId)
 
         val mashup = arc == EnergyArc.MASHUP
+        // Drop heavy and Never stop combine when both are among the shapes to choose from
+        val heavy = arc == EnergyArc.DROP_HEAVY || (arc == EnergyArc.NEVER_STOP && EnergyArc.DROP_HEAVY in options.arcs)
+        val nonStop = arc == EnergyArc.NEVER_STOP || (arc == EnergyArc.DROP_HEAVY && EnergyArc.NEVER_STOP in options.arcs)
+        val style = BlendStyle(enterAtBuild = heavy || nonStop, leaveAfterDrops = heavy, leaveAfterFirstDrop = nonStop)
+        val energyArc = if (heavy) EnergyArc.DROP_HEAVY else arc
+        // a set that never stops puts an effect on every blend unless the user chose their own
+        val fxInclude = if (nonStop && options.fxInclude.isEmpty()) NON_STOP_FX - options.fxExclude else options.fxInclude
         val order = mutableListOf(first)
         val blends = mutableListOf<MixPlan>()
         var played = (first.mixOutMs - 0L).coerceAtLeast(0)
         while (remaining.isNotEmpty() && played < targetMs) {
             val prev = order.last()
             val progress = (order.size / expected).toFloat().coerceIn(0f, 1f)
-            val want = targetEnergy(arc, progress, seedEnergy)
+            val want = targetEnergy(energyArc, progress, seedEnergy)
             val recentArtists = order.takeLast(3).map { it.artist.lowercase() }
             val next = remaining.minByOrNull { c ->
                 transitionCost(prev, c, options.harmonic || mashup, mashup) +
                     abs(energy.getValue(c.songId) - want) * (if (mashup) 0.5f else 1.0f) +
                     artistCost(c.artist.lowercase(), recentArtists) +
+                    // the more of a song is drop, the better it suits a drop-heavy set
+                    (if (heavy) (1f - c.dropShare) * 0.6f else 0f) +
                     random.nextFloat() * 0.08f
             } ?: break
             remaining.remove(next)
             val bars = if (options.blendBarsChoices.isEmpty()) options.maxBlendBars else options.blendBarsChoices.random(random)
-            val blend = MixPoints.plan(prev, next, bars, options.blendFx, mashup, options.fxInclude, options.fxExclude, turn = blends.size)
+            val blend = MixPoints.plan(prev, next, bars, options.blendFx, mashup, fxInclude, options.fxExclude, turn = blends.size, style = style)
             blends += blend
             order += next
             // a mashup leaves most songs early, so it needs more of them to fill the same time
-            val out = if (mashup && next.mashOutMs > 0) next.mashOutMs else next.mixOutMs
+            val out = if (mashup && next.mashOutMs > 0) next.mashOutMs else style.outPoint(next)
             played += (out - blend.startPositionMs).coerceAtLeast(0)
         }
         return AutoDjMix(order, blends, order.map { energy.getValue(it.songId) }, arc)
     }
+
+    private val NON_STOP_FX = setOf(BlendFx.ECHO, BlendFx.BAND_SWAP, BlendFx.FILTER_OUT, BlendFx.LOW_SWAP)
 
     /** Cost of mixing [a] into [b]: tempo gap first, then key. Lower is better. */
     /**
@@ -183,6 +204,10 @@ object AutoDjPlanner {
 
     internal fun targetEnergy(arc: EnergyArc, progress: Float, seedEnergy: Float): Float = when (arc) {
         EnergyArc.STEADY -> seedEnergy
+        // the top of the pool, start to finish
+        EnergyArc.DROP_HEAVY -> 0.93f
+        // high with quick small swells, never a rest
+        EnergyArc.NEVER_STOP -> (0.8f + 0.07f * sin(progress * 4f * 2f * PI.toFloat())).coerceIn(0f, 1f)
         EnergyArc.BUILD -> 0.25f + 0.7f * progress
         EnergyArc.COOL_DOWN -> 0.9f - 0.7f * progress
         // stays up: a mashup is a run of drops, with a small swell so it does not sit flat

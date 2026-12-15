@@ -3532,6 +3532,8 @@
     <string name="autodj_arc_steady">Steady</string>
     <string name="autodj_arc_cool">Cool down</string>
     <string name="autodj_arc_mashup">Mashup</string>
+    <string name="autodj_arc_drop_heavy">Drop heavy</string>
+    <string name="autodj_arc_never_stop">Never stop</string>
     <string name="autodj_blend">Longest blend</string>
     <string name="autodj_bars">%1$d bars</string>
     <string name="autodj_harmonic">Mix in key</string>
