@@ -48,6 +48,12 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
     private var d2 = 0.0
     private var tunedTopHz = -1.0
 
+    /** Echo and reverb this deck can be played out through during a blend. */
+    val fx = DeckFx()
+
+    /** Three-band isolator for blends that hand lows, mids and highs over one at a time. */
+    val iso = DeckIsolator()
+
     @Volatile
     private var topCut: Boolean = false
 
@@ -82,13 +88,15 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
         z2.fill(0.0)
         y1.fill(0.0)
         y2.fill(0.0)
+        fx.reset()
+        iso.reset()
     }
 
     /** False from the moment a top cut is asked for until its release sweep has fully opened again. */
     @Volatile
     private var topOpen: Boolean = true
 
-    override fun isEnabled(): Boolean = activeCut || targetOpenLevel < 0.999 || topCut || !topOpen
+    override fun isEnabled(): Boolean = activeCut || targetOpenLevel < 0.999 || topCut || !topOpen || fx.active || iso.active
 
     override fun isBypassed(): Boolean = !isEnabled()
 
@@ -96,6 +104,8 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
         val out = super.configure(inputAudioFormat)
         bassLevelGlide.setSampleRate(out.sampleRate)
         topLevelGlide.setSampleRate(out.sampleRate)
+        fx.configure(out.sampleRate)
+        iso.configure(out.sampleRate)
         return out
     }
 
@@ -141,6 +151,8 @@ class DeckEqAudioProcessor : RhythmAudioProcessor() {
             idx += chCount
             frameIdx++
         }
+        if (iso.active) iso.process(samples, sampleCount, chCount)
+        if (fx.active) fx.process(samples, sampleCount, chCount)
     }
 
     override fun processSamples(samples: ShortArray, sampleCount: Int) {

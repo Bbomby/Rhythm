@@ -488,7 +488,7 @@ class TransitionController(
                 ?.takeIf { repeatMode != Player.REPEAT_MODE_ONE && it.transitionPointMs in 1 until duration }
             if (djBlend != null) {
                 Log.d(TAG, "Auto DJ blend: out at ${djBlend.transitionPointMs}ms, in from ${djBlend.startPositionMs}ms, " +
-                    "${djBlend.durationMs}ms (${djBlend.bars} bars), tempo x${djBlend.tempoRatio}, bassSwap=${djBlend.bassSwap}, layered=${djBlend.layered}")
+                    "${djBlend.durationMs}ms (${djBlend.bars} bars), tempo x${djBlend.tempoRatio}, bassSwap=${djBlend.bassSwap}, layered=${djBlend.layered}, fx=${djBlend.fx}, mashup=${djBlend.mashup}")
             }
             val resolvedSettings = if (djBlend != null) {
                 TransitionSettings(
@@ -498,7 +498,10 @@ class TransitionController(
                     useBassSwap = djBlend.bassSwap,
                     layered = djBlend.layered && djBlend.bassSwap,
                     lowsFromOutgoing = djBlend.pairing?.lowsFromOutgoing == true,
-                    highsFromOutgoing = djBlend.pairing?.highsFromOutgoing == true
+                    highsFromOutgoing = djBlend.pairing?.highsFromOutgoing == true,
+                    fx = djBlend.fx,
+                    fxBeatMs = djBlend.beatMs,
+                    mashup = djBlend.mashup
                 )
             } else {
                 smartPlan.settings

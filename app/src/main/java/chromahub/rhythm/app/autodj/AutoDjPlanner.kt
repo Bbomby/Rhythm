@@ -21,6 +21,11 @@ enum class EnergyArc {
     WAVE,
     /** Start high and wind down. */
     COOL_DOWN,
+    /**
+     * Quick-mix mashup: songs that share a tempo and a key are layered for long stretches, each
+     * left once its first drop is over, so the next song's build rides on the current one's drums.
+     */
+    MASHUP,
 }
 
 data class AutoDjOptions(
@@ -30,6 +35,8 @@ data class AutoDjOptions(
     val harmonic: Boolean = true,
     /** Longest blend between two songs, in bars. */
     val maxBlendBars: Int = 8,
+    /** Echo and reverb on the blends. */
+    val blendFx: BlendFxChoice = BlendFxChoice.AUTO,
 )
 
 /** A generated mix: songs in play order plus the blend planned between each pair. */
@@ -85,6 +92,7 @@ object AutoDjPlanner {
         remaining.remove(first)
         val seedEnergy = energy.getValue(first.songId)
 
+        val mashup = options.arc == EnergyArc.MASHUP
         val order = mutableListOf(first)
         val blends = mutableListOf<MixPlan>()
         var played = (first.mixOutMs - 0L).coerceAtLeast(0)
@@ -94,22 +102,28 @@ object AutoDjPlanner {
             val want = targetEnergy(options.arc, progress, seedEnergy)
             val recentArtists = order.takeLast(3).map { it.artist.lowercase() }
             val next = remaining.minByOrNull { c ->
-                transitionCost(prev, c, options.harmonic) +
-                    abs(energy.getValue(c.songId) - want) * 1.0f +
+                transitionCost(prev, c, options.harmonic || mashup, mashup) +
+                    abs(energy.getValue(c.songId) - want) * (if (mashup) 0.5f else 1.0f) +
                     artistCost(c.artist.lowercase(), recentArtists) +
                     random.nextFloat() * 0.08f
             } ?: break
             remaining.remove(next)
-            val blend = MixPoints.plan(prev, next, options.maxBlendBars)
+            val blend = MixPoints.plan(prev, next, options.maxBlendBars, options.blendFx, mashup)
             blends += blend
             order += next
-            played += (next.mixOutMs - blend.startPositionMs).coerceAtLeast(0)
+            // a mashup leaves most songs early, so it needs more of them to fill the same time
+            val out = if (mashup && next.mashOutMs > 0) next.mashOutMs else next.mixOutMs
+            played += (out - blend.startPositionMs).coerceAtLeast(0)
         }
         return AutoDjMix(order, blends, order.map { energy.getValue(it.songId) })
     }
 
     /** Cost of mixing [a] into [b]: tempo gap first, then key. Lower is better. */
-    fun transitionCost(a: TrackProfile, b: TrackProfile, harmonic: Boolean = true): Float {
+    /**
+     * @param mashup the two songs will be layered, not just crossed: tempo that cannot be matched
+     *   rules a pair out, and key and how well the drops fit together count for much more.
+     */
+    fun transitionCost(a: TrackProfile, b: TrackProfile, harmonic: Boolean = true, mashup: Boolean = false): Float {
         val stretch = abs(ln(MixPoints.bestTempoRatio(a.bpm, b.bpm).toDouble())).toFloat()
         // within beat-matching range the cost grows gently; past it the songs cannot be synced
         val tempo = if (stretch <= MAX_TEMPO_STRETCH) stretch / MAX_TEMPO_STRETCH * 0.6f else 1.5f + stretch * 4f
@@ -117,6 +131,10 @@ object AutoDjPlanner {
         // songs whose drops layer well sit next to each other, and riddim stays with riddim
         val pairing = MixPoints.pairing(a, b)?.let { (1f - it.ratio) * 0.5f } ?: 0f
         val style = abs(a.riddim - b.riddim) * 0.4f
+        if (mashup) {
+            val unmatched = if (stretch > MAX_TEMPO_STRETCH) 3f else 0f
+            return tempo * 1.2f + unmatched + key * 1.6f + pairing * 2.4f + style
+        }
         return tempo * 1.2f + key + pairing + style
     }
 
@@ -131,6 +149,8 @@ object AutoDjPlanner {
         EnergyArc.STEADY -> seedEnergy
         EnergyArc.BUILD -> 0.25f + 0.7f * progress
         EnergyArc.COOL_DOWN -> 0.9f - 0.7f * progress
+        // stays up: a mashup is a run of drops, with a small swell so it does not sit flat
+        EnergyArc.MASHUP -> (0.72f + 0.12f * sin(progress * 3f * 2f * PI.toFloat())).coerceIn(0f, 1f)
         // two and a half waves, each a little higher, ending on a peak
         EnergyArc.WAVE -> (0.55f + 0.1f * progress + 0.3f * sin(progress * 2.5f * 2f * PI.toFloat() - PI.toFloat() / 2f)).coerceIn(0f, 1f)
     }

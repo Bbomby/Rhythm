@@ -147,12 +147,23 @@ class VisualizerGLView(context: Context, private val handle: Long) : GLSurfaceVi
             NativeVisualizer.nativeSurfaceChanged(handle, width, height)
         }
 
+        private var sentEcho = 0f
+        private var sentReverb = 0f
+
         override fun onDrawFrame(gl: GL10?) {
             val now = System.nanoTime()
             val dt = if (lastFrameNs == 0L) 1f / 60f else ((now - lastFrameNs) / 1e9f).coerceIn(0.001f, 0.25f)
             lastFrameNs = now
             videos.values.forEach { it.latch() }
             val pos = VisualizerAudioTap.positionUs()
+            // mirror the echo / reverb a blend is using; sent only when it changes
+            val fxEcho = if (blendFxEnabled) BlendFxState.echo else 0f
+            val fxReverb = if (blendFxEnabled) BlendFxState.reverb else 0f
+            if (fxEcho != sentEcho || fxReverb != sentReverb) {
+                sentEcho = fxEcho
+                sentReverb = fxReverb
+                NativeVisualizer.nativeSetBlendFx(handle, fxEcho, BlendFxState.echoMs, fxReverb)
+            }
             NativeVisualizer.nativeRender(handle, dt, pos ?: 0L, pos != null, VisualizerAudioTap.isPlaying)
             if (frames < 3 || frames % 600 == 0) Log.i(TAG, "frame $frames dt=$dt")
             if (++frames % 120 == 0) {
@@ -204,6 +215,11 @@ class VisualizerGLView(context: Context, private val handle: Long) : GLSurfaceVi
     fun setLayerVisible(layer: Int, visible: Boolean) {
         queueEvent { NativeVisualizer.nativeSetLayerVisible(handle, layer, visible) }
     }
+
+    /** Off when the system asks for no animation: the trails and smear are extra motion. */
+    @Volatile var blendFxEnabled: Boolean = android.provider.Settings.Global.getFloat(
+        context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+    ) != 0f
 
     fun setChromatic(intensity: Float) {
         queueEvent { NativeVisualizer.nativeSetChromatic(handle, intensity) }

@@ -1185,6 +1185,9 @@ pub enum LiveEvent {
     Change { t: f32, strength: f32, energy_up: bool },
 }
 
+/// Longest song the live analyser keeps a timeline for.
+const MAX_SONG_SECS: f32 = 4.0 * 3600.0;
+
 impl SongAnalyzer {
     pub fn new(sample_rate: u32) -> Self {
         SongAnalyzer {
@@ -1242,6 +1245,12 @@ impl SongAnalyzer {
         let hop = self.fx.hop_secs();
         if self.next_index.is_none() {
             let t = (pts_us - self.offset_us) as f32 / 1e6;
+            // a timestamp that is not a position in this song (audio from the other deck, or
+            // an analyser that has not been given its offset yet) must not size the timeline:
+            // the player's raw clock starts around a million seconds
+            if !(-1.0..=MAX_SONG_SECS).contains(&t) {
+                return;
+            }
             self.next_index = Some((t / hop).max(0.0) as usize);
         }
         let mut new_frames = Vec::new();
@@ -1459,5 +1468,22 @@ mod tests {
         assert_eq!(k(4, true), "9A"); // Em
         assert_eq!(k(8, true), "1A"); // G#m
         assert_eq!(k(2, true), "7A"); // Dm
+    }
+}
+
+#[cfg(test)]
+mod timeline_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_raw_player_timestamp_does_not_size_the_timeline() {
+        let mut an = SongAnalyzer::new(44_100);
+        // no offset given: the player's clock starts near 1e12 microseconds
+        an.push(&vec![0.1f32; 44_100], 1_000_000_000_000);
+        assert!(an.frames.len() < 1_000, "timeline grew to {}", an.frames.len());
+        // once the offset is known the same audio is taken
+        an.begin(1_000_000_000_000);
+        an.push(&vec![0.1f32; 44_100], 1_000_000_000_000);
+        assert!(!an.frames.is_empty());
     }
 }

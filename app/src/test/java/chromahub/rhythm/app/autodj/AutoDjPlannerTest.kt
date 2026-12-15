@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.autodj
 
+import chromahub.rhythm.app.shared.data.model.BlendFx
 import chromahub.rhythm.app.visualizer.SongMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -144,6 +145,79 @@ class AutoDjPlannerTest {
         assertEquals(8, MixPoints.plan(a, good, maxBars = 8).bars)
         assertEquals(4, MixPoints.plan(a, bad, maxBars = 8).bars)
         assertTrue(AutoDjPlanner.transitionCost(a, good) < AutoDjPlanner.transitionCost(a, bad))
+    }
+
+    @Test
+    fun blendEffectsAreChosenByHowTheSongsMeet() {
+        val on = setOf(0, 4, 8, 12)
+        val a = profile("a", 145f).copy(mix = mix(28, on))
+        val good = profile("good", 145f).copy(mix = mix(28, setOf(2, 6, 10, 14)))
+        val bad = profile("bad", 145f).copy(mix = mix(30, on))
+        // layered songs stay clean, songs that fight are washed out, unmatched tempos are echoed out
+        assertEquals(BlendFx.NONE, MixPoints.plan(a, good, maxBars = 8).fx)
+        assertEquals(BlendFx.REVERB, MixPoints.plan(a, bad, maxBars = 8).fx)
+        assertEquals(BlendFx.ECHO, MixPoints.plan(a, profile("slow", 100f), maxBars = 8).fx)
+        assertEquals(BlendFx.NONE, MixPoints.plan(a, profile("plain", 145f), maxBars = 8).fx)
+        // the choice can be forced, but never onto a layered blend
+        assertEquals(BlendFx.NONE, MixPoints.plan(a, bad, maxBars = 8, fxChoice = BlendFxChoice.OFF).fx)
+        assertEquals(BlendFx.ECHO, MixPoints.plan(a, profile("plain", 145f), maxBars = 8, fxChoice = BlendFxChoice.ECHO).fx)
+        assertEquals(BlendFx.REVERB, MixPoints.plan(a, profile("slow", 100f), maxBars = 8, fxChoice = BlendFxChoice.REVERB).fx)
+        assertEquals(BlendFx.NONE, MixPoints.plan(a, good, maxBars = 8, fxChoice = BlendFxChoice.ECHO).fx)
+        assertEquals(a.beatMs, MixPoints.plan(a, bad, maxBars = 8).beatMs)
+    }
+
+    /** intro 16 bars, drop 32, break 16, drop 32, outro 16 at [bpm]. */
+    private fun mashable(id: String, bpm: Float): TrackProfile {
+        val beat = 60f / bpm
+        val bar = 4 * beat
+        val bars = 112
+        val m = map(bpm, bars = bars).copy(sections = listOf(
+            SongMap.Section(0f, 16 * bar, 0.5f, "intro"),
+            SongMap.Section(16 * bar, 48 * bar, 0.9f, "drop"),
+            SongMap.Section(48 * bar, 64 * bar, 0.5f, "break"),
+            SongMap.Section(64 * bar, 96 * bar, 0.9f, "drop"),
+            SongMap.Section(96 * bar, 112 * bar, 0.5f, "outro"),
+        ))
+        return MixPoints.profile(id, id, 0, m)!!
+    }
+
+    @Test
+    fun aMashupLeavesASongWhenItsFirstDropIsOverAndLayersTheNextOne() {
+        val a = mashable("a", 140f)
+        val b = mashable("b", 140f)
+        val bar = (a.beatMs * 4).toDouble()
+        assertEquals(48 * bar, a.mashOutMs.toDouble(), 2.0)
+        val plain = MixPoints.plan(a, b, maxBars = 8)
+        assertEquals(a.mixOutMs, plain.transitionPointMs)
+        assertTrue(!plain.mashup)
+        val mash = MixPoints.plan(a, b, maxBars = 8, mashup = true)
+        assertEquals(a.mashOutMs, mash.transitionPointMs)
+        assertEquals(16, mash.bars)
+        assertTrue(mash.layered && mash.mashup)
+        assertEquals(BlendFx.NONE, mash.fx)
+        // the incoming drop lands as the blend ends
+        assertEquals(b.introEndMs.toDouble(), mash.startPositionMs + mash.durationMs.toDouble(), a.beatMs.toDouble())
+        // tempos that cannot be matched are not mashed, and a song with one long drop is left at its outro
+        assertTrue(!MixPoints.plan(a, mashable("slow", 100f), maxBars = 8, mashup = true).mashup)
+        assertEquals(-1L, profile("one", 140f).mashOutMs)
+        // a mashup needs more songs for the same length, and never puts unmatched tempos together first
+        val pool = (1..12).map { mashable("s$it", 140f) } + (1..3).map { mashable("x$it", 100f) }
+        val opts = AutoDjOptions(targetMinutes = 15, arc = EnergyArc.MASHUP)
+        val mix = AutoDjPlanner.generate(a, pool, opts, Random(1))
+        val steady = AutoDjPlanner.generate(a, pool, opts.copy(arc = EnergyArc.STEADY), Random(1))
+        assertTrue(mix.order.size > steady.order.size)
+        assertTrue(mix.blends.take(6).all { it.mashup })
+        assertTrue(AutoDjPlanner.transitionCost(a, mashable("slow", 100f), mashup = true) > AutoDjPlanner.transitionCost(a, mashable("slow", 100f)) + 2.5f)
+    }
+
+    @Test
+    fun bandBlendsNeedMatchedBeats() {
+        val a = profile("a", 145f)
+        assertEquals(BlendFx.BAND_SWAP, MixPoints.plan(a, profile("b", 146f), fxChoice = BlendFxChoice.BAND_SWAP).fx)
+        assertEquals(BlendFx.LOW_SWAP, MixPoints.plan(a, profile("b", 146f), fxChoice = BlendFxChoice.LOW_SWAP).fx)
+        assertEquals(BlendFx.NONE, MixPoints.plan(a, profile("b", 100f), fxChoice = BlendFxChoice.BAND_SWAP).fx)
+        assertEquals(BlendFx.FILTER_OUT, MixPoints.plan(a, profile("b", 100f), fxChoice = BlendFxChoice.FILTER_OUT).fx)
+        assertTrue(BlendFx.BAND_SWAP.isBandBlend && !BlendFx.ECHO.isBandBlend)
     }
 
     @Test

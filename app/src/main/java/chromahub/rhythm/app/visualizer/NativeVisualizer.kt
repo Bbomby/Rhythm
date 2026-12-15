@@ -82,6 +82,9 @@ object NativeVisualizer {
     /** Chromatic aberration over the visualizer (per-band jitter, no glitch); 0 = off. */
     @JvmStatic external fun nativeSetChromatic(handle: Long, intensity: Float)
 
+    /** Effects the current blend is played through: echo and reverb 0..1, echoMs between repeats. */
+    @JvmStatic external fun nativeSetBlendFx(handle: Long, echo: Float, echoMs: Float, reverb: Float)
+
     /** Motion parallax: tilt x, y in -1..1 along the screen axes; strength 0 = off. */
     @JvmStatic external fun nativeSetParallax(handle: Long, x: Float, y: Float, strength: Float)
 

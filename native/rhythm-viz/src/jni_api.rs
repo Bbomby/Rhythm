@@ -158,6 +158,11 @@ struct State {
     /// motion parallax: target tilt x, y in -1..1 and strength, and the smoothed tilt
     parallax: [f32; 3],
     parallax_now: [f32; 2],
+    /// blend effects being played: echo 0..1, echo repeat time in seconds, reverb 0..1
+    blend_fx: [f32; 3],
+    /// smoothed echo and reverb, and the time since the last drawn echo repeat
+    blend_now: [f32; 2],
+    echo_clock: f32,
     time: f32,
     classic_audio: crate::render::classic::ClassicAudio,
     palette: [[f32; 3]; 2],
@@ -371,6 +376,9 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         chroma_amp: [0.0; 3],
         parallax: [0.0; 3],
         parallax_now: [0.0; 2],
+        blend_fx: [0.0, 0.375, 0.0],
+        blend_now: [0.0; 2],
+        echo_clock: 0.0,
         time: 0.0,
         classic_audio: crate::render::classic::ClassicAudio::new(),
         palette: [[0.55, 0.65, 1.0], [1.0, 0.45, 0.8]],
@@ -681,7 +689,29 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
                 s.chroma_amp[c] += (target[c] - s.chroma_amp[c]) * k;
             }
         }
-        let use_mixer = n > 1 || use_chroma || s.layers.first().map(|l| l.fx != 0).unwrap_or(false);
+        // echo trails and reverb smear follow the blend's own effects, easing out when it ends
+        let ease = (dt.max(0.0) * 2.5).min(1.0);
+        for a in 0..2 {
+            let target = if a == 0 { s.blend_fx[0] } else { s.blend_fx[2] };
+            s.blend_now[a] += (target - s.blend_now[a]) * ease;
+        }
+        let mut blend_vis = crate::render::mixer::BlendVis::default();
+        if s.mixer.is_some() && (s.blend_now[0] > 0.002 || s.blend_now[1] > 0.002) {
+            let period = s.blend_fx[1].clamp(0.06, 1.0);
+            s.echo_clock += dt.max(0.0);
+            let snap = s.blend_now[0] > 0.002 && s.echo_clock >= period;
+            if snap {
+                s.echo_clock = if s.echo_clock >= period * 2.0 { 0.0 } else { s.echo_clock - period };
+            }
+            blend_vis = crate::render::mixer::BlendVis {
+                echo: s.blend_now[0],
+                snap,
+                pulse: (1.0 - s.echo_clock / period).clamp(0.0, 1.0),
+                reverb: s.blend_now[1],
+            };
+        }
+        let use_blend_vis = blend_vis.echo > 0.002 || blend_vis.reverb > 0.002;
+        let use_mixer = n > 1 || use_chroma || use_blend_vis || s.layers.first().map(|l| l.fx != 0).unwrap_or(false);
         let mut mix: Vec<crate::render::mixer::LayerMix> = Vec::with_capacity(n);
         if s.layers.iter().any(|l| l.kind == 1 || l.fx != 0) {
             s.classic_audio.update(&frame, dt);
@@ -797,6 +827,7 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
             }
             if let Some(m) = s.mixer.as_mut() {
                 m.parallax = [s.parallax_now[0], s.parallax_now[1], s.parallax[2]];
+                m.blend_vis = blend_vis;
                 let lv = s.classic_audio.lvl;
                 let audio = crate::render::mixer::MapAudio { bands: [lv[0], lv[1], lv[2]], beat: s.beat_env };
                 m.draw(&mix, sw.abs(), sh, chroma, audio);
@@ -1007,6 +1038,12 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
 #[no_mangle]
 pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetChromatic(_env: JNIEnv, _c: JClass, h: jlong, intensity: jfloat) {
     with(h, |s| s.chroma = intensity.clamp(0.0, 2.0));
+}
+
+/// Effects the current blend is played through: `echo` and `reverb` 0..1, `echo_ms` between repeats.
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetBlendFx(_env: JNIEnv, _c: JClass, h: jlong, echo: jfloat, echo_ms: jfloat, reverb: jfloat) {
+    with(h, |s| s.blend_fx = [echo.clamp(0.0, 1.0), (echo_ms / 1000.0).clamp(0.06, 1.0), reverb.clamp(0.0, 1.0)]);
 }
 
 /// Motion parallax: tilt `x`, `y` in -1..1 along the screen axes; `strength` 0 = off.

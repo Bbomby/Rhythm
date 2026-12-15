@@ -107,6 +107,77 @@ void main() {
 }
 "#;
 
+/// Blend-effect pass, mirroring the echo and reverb a song is being mixed out through.
+/// Mode 0 writes the feedback picture (what trails or smears), mode 1 lays it over the frame.
+const FX_FS: &str = r#"#version 300 es
+precision mediump float;
+in vec2 v_uv;
+uniform sampler2D u_cur;
+uniform sampler2D u_fb;
+uniform int u_mode;
+uniform vec4 u_k;     // mode 0: frame gain, feedback gain, feedback zoom, blur radius (uv)
+                      // mode 1: smear mix, trail gain
+uniform vec2 u_px;
+out vec4 o_color;
+void main() {
+    vec3 cur = texture(u_cur, v_uv).rgb;
+    if (u_mode == 0) {
+        vec2 q = (v_uv - 0.5) / u_k.z + 0.5;
+        vec2 r = u_px * u_k.w;
+        vec3 f = texture(u_fb, q).rgb * 0.4
+            + (texture(u_fb, q + r).rgb + texture(u_fb, q - r).rgb
+            + texture(u_fb, q + vec2(r.x, -r.y)).rgb + texture(u_fb, q + vec2(-r.x, r.y)).rgb) * 0.15;
+        // a repeat that has grown past the frame is gone, not smeared along the edge
+        vec2 in01 = step(vec2(0.0), q) * step(q, vec2(1.0));
+        f *= in01.x * in01.y;
+        o_color = vec4(min(cur * u_k.x + f * u_k.y, vec3(1.0)), 1.0);
+    } else {
+        vec3 f = texture(u_fb, v_uv).rgb;
+        vec3 c = mix(cur, f, u_k.x);
+        // lighten only: a repeat shows where it is brighter than the frame, so the picture
+        // keeps its contrast instead of washing out
+        c = max(c, f * u_k.y);
+        o_color = vec4(c, 1.0);
+    }
+}
+"#;
+
+/// What the blend-effect pass should draw this frame (all 0 = pass skipped).
+#[derive(Clone, Copy, Default)]
+pub struct BlendVis {
+    /// 0..1 echo strength: how bright the repeating trails are
+    pub echo: f32,
+    /// true on the frame a new repeat is taken
+    pub snap: bool,
+    /// 1 right after a repeat, falling until the next one
+    pub pulse: f32,
+    /// 0..1 reverb amount: how far the picture smears
+    pub reverb: f32,
+}
+
+fn make_target(gl: &glow::Context, old: Option<LayerTarget>, w: i32, h: i32) -> Option<LayerTarget> {
+    if let Some(p) = old {
+        if p.w == w && p.h == h {
+            return old;
+        }
+    }
+    unsafe {
+        let (tex, fbo) = match old {
+            Some(t) => (t.tex, t.fbo),
+            None => (gl.create_texture().ok()?, gl.create_framebuffer().ok()?),
+        };
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+        Some(LayerTarget { tex, fbo, w, h })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct LayerTarget {
     pub tex: glow::NativeTexture,
@@ -146,6 +217,20 @@ pub struct Mixer {
     ca_px: Option<glow::NativeUniformLocation>,
     ca_time: Option<glow::NativeUniformLocation>,
     post: Option<LayerTarget>,
+    fx_prog: glow::NativeProgram,
+    fx_cur: Option<glow::NativeUniformLocation>,
+    fx_fb: Option<glow::NativeUniformLocation>,
+    fx_mode: Option<glow::NativeUniformLocation>,
+    fx_k: Option<glow::NativeUniformLocation>,
+    fx_px: Option<glow::NativeUniformLocation>,
+    /// second full-size target, used when the blend pass is followed by the chromatic pass
+    post2: Option<LayerTarget>,
+    /// half-size feedback pair holding the trails / smear, and which of the two is current
+    fb: [Option<LayerTarget>; 2],
+    fb_at: usize,
+    fb_live: bool,
+    /// Set by the caller before [draw]: the echo / reverb picture for this frame.
+    pub blend_vis: BlendVis,
 }
 
 /// What the mixer needs to know about one layer this frame.
@@ -215,6 +300,20 @@ impl Mixer {
             return Err(gl.get_program_info_log(ca_prog));
         }
         gl.delete_shader(cfs);
+        let xfs = gl.create_shader(glow::FRAGMENT_SHADER)?;
+        gl.shader_source(xfs, FX_FS);
+        gl.compile_shader(xfs);
+        if !gl.get_shader_compile_status(xfs) {
+            return Err(gl.get_shader_info_log(xfs));
+        }
+        let fx_prog = gl.create_program()?;
+        gl.attach_shader(fx_prog, vs);
+        gl.attach_shader(fx_prog, xfs);
+        gl.link_program(fx_prog);
+        if !gl.get_program_link_status(fx_prog) {
+            return Err(gl.get_program_info_log(fx_prog));
+        }
+        gl.delete_shader(xfs);
         gl.delete_shader(vs);
         gl.delete_shader(fs);
         let vao = gl.create_vertex_array()?;
@@ -250,6 +349,17 @@ impl Mixer {
             ca_time: gl.get_uniform_location(ca_prog, "u_time"),
             ca_prog,
             post: None,
+            fx_cur: gl.get_uniform_location(fx_prog, "u_cur"),
+            fx_fb: gl.get_uniform_location(fx_prog, "u_fb"),
+            fx_mode: gl.get_uniform_location(fx_prog, "u_mode"),
+            fx_k: gl.get_uniform_location(fx_prog, "u_k"),
+            fx_px: gl.get_uniform_location(fx_prog, "u_px"),
+            fx_prog,
+            post2: None,
+            fb: [None, None],
+            fb_at: 0,
+            fb_live: false,
+            blend_vis: BlendVis::default(),
             gl,
             prog,
             vao,
@@ -313,7 +423,22 @@ impl Mixer {
     /// Composite the layers to the screen. With `chroma` = Some([amp_r, amp_g, amp_b, time])
     /// the stack is composited off-screen first and finished with the chromatic pass.
     pub fn draw(&mut self, layers: &[LayerMix], screen_w: i32, screen_h: i32, chroma: Option<[f32; 4]>, audio: MapAudio) {
-        let post = if chroma.is_some() { self.ensure_post(screen_w, screen_h) } else { None };
+        let vis = self.blend_vis;
+        let mut use_fx = vis.echo > 0.002 || vis.reverb > 0.002;
+        if use_fx {
+            let (fw, fh) = ((screen_w / 2).max(2), (screen_h / 2).max(2));
+            self.fb[0] = make_target(&self.gl, self.fb[0], fw, fh);
+            self.fb[1] = make_target(&self.gl, self.fb[1], fw, fh);
+            if chroma.is_some() {
+                self.post2 = make_target(&self.gl, self.post2, screen_w, screen_h);
+            }
+            use_fx = self.fb[0].is_some() && self.fb[1].is_some() && (chroma.is_none() || self.post2.is_some());
+        }
+        if !use_fx {
+            self.fb_live = false;
+        }
+        let post = if chroma.is_some() || use_fx { self.ensure_post(screen_w, screen_h) } else { None };
+        let use_fx = use_fx && post.is_some();
         // reaction-diffusion only runs while some layer maps through it
         if layers.iter().any(|l| l.map == 15) && !self.rd_failed {
             if self.rd.is_none() {
@@ -397,6 +522,56 @@ impl Mixer {
             }
             gl.blend_equation(glow::FUNC_ADD);
             gl.disable(glow::BLEND);
+            // echo trails / reverb smear over the composited frame
+            let mut post = post;
+            if let (true, Some(p), Some(f0), Some(f1)) = (use_fx, post, self.fb[0], self.fb[1]) {
+                let fb = [f0, f1];
+                if !self.fb_live {
+                    for t in fb {
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                        gl.clear(glow::COLOR_BUFFER_BIT);
+                    }
+                    self.fb_live = true;
+                }
+                gl.use_program(Some(self.fx_prog));
+                gl.uniform_1_i32(self.fx_cur.as_ref(), 0);
+                gl.uniform_1_i32(self.fx_fb.as_ref(), 1);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(p.tex));
+                let smear = vis.reverb > 0.002;
+                if smear || vis.snap {
+                    let (src, dst) = (fb[self.fb_at], fb[1 - self.fb_at]);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(dst.fbo));
+                    gl.viewport(0, 0, dst.w, dst.h);
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_sampler(1, None);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(src.tex));
+                    gl.uniform_1_i32(self.fx_mode.as_ref(), 0);
+                    gl.uniform_2_f32(self.fx_px.as_ref(), 1.0 / dst.w as f32, 1.0 / dst.h as f32);
+                    if smear {
+                        // the more reverb, the less of each new frame gets in: a longer smear
+                        let a = 0.30 - 0.22 * vis.reverb.min(1.0);
+                        gl.uniform_4_f32(self.fx_k.as_ref(), a, 1.0 - a, 1.004, 1.6);
+                    } else {
+                        // each repeat keeps the ones before it, a little larger and dimmer
+                        gl.uniform_4_f32(self.fx_k.as_ref(), 0.55, 0.42, 1.10, 0.0);
+                    }
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                    self.fb_at = 1 - self.fb_at;
+                }
+                let out = if chroma.is_some() { self.post2 } else { None };
+                gl.bind_framebuffer(glow::FRAMEBUFFER, out.map(|t| t.fbo));
+                gl.viewport(0, 0, screen_w, screen_h);
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_sampler(1, None);
+                gl.bind_texture(glow::TEXTURE_2D, Some(fb[self.fb_at].tex));
+                gl.uniform_1_i32(self.fx_mode.as_ref(), 1);
+                gl.uniform_4_f32(self.fx_k.as_ref(), vis.reverb.min(1.0) * 0.5, vis.echo.min(1.0) * (0.45 + 0.4 * vis.pulse), 0.0, 0.0);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                gl.active_texture(glow::TEXTURE0);
+                post = out;
+            }
             if let (Some(p), Some(c)) = (post, chroma) {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, None);
                 gl.viewport(0, 0, screen_w, screen_h);

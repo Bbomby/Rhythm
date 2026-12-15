@@ -90,6 +90,7 @@ fun AutoDjScreen(
     var minutes by rememberSaveable { mutableStateOf(60) }
     var arc by rememberSaveable { mutableStateOf(EnergyArc.WAVE) }
     var blendBars by rememberSaveable { mutableStateOf(8) }
+    var blendFx by rememberSaveable { mutableStateOf(BlendFxChoice.AUTO) }
     var harmonic by rememberSaveable { mutableStateOf(true) }
     var fromCurrent by rememberSaveable { mutableStateOf(false) }
 
@@ -136,7 +137,7 @@ fun AutoDjScreen(
             context = context,
             seed = seedable.takeIf { fromCurrent },
             source = sourceSongs,
-            options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars),
+            options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars, blendFx = blendFx),
             // a playlist is analysed in full; the library is sampled so the first run stays short
             analyseAll = sourcePlaylist != null,
             sourceName = pickedName,
@@ -151,7 +152,13 @@ fun AutoDjScreen(
     ) { modifier ->
         LazyColumn(
             modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 120.dp),
+            // the mini player floats over the bottom of the screen: leave room to scroll the last
+            // rows (and the Generate button) clear of it, whatever its size on this device
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                bottom = (chromahub.rhythm.app.ui.LocalMiniPlayerPadding.current.calculateBottomPadding() + 24.dp).coerceAtLeast(120.dp),
+            ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item {
@@ -187,7 +194,7 @@ fun AutoDjScreen(
             item {
                 Label(stringResource(R.string.autodj_length))
                 ChipRow {
-                    listOf(30, 60, 90, 120).forEach { m ->
+                    listOf(15, 30, 60, 90, 120).forEach { m ->
                         FilterChip(selected = minutes == m, onClick = { minutes = m }, label = { Text(stringResource(R.string.autodj_minutes, m)) })
                     }
                 }
@@ -200,6 +207,7 @@ fun AutoDjScreen(
                         EnergyArc.BUILD to R.string.autodj_arc_build,
                         EnergyArc.STEADY to R.string.autodj_arc_steady,
                         EnergyArc.COOL_DOWN to R.string.autodj_arc_cool,
+                        EnergyArc.MASHUP to R.string.autodj_arc_mashup,
                     ).forEach { (a, label) ->
                         FilterChip(selected = arc == a, onClick = { arc = a }, label = { Text(stringResource(label)) })
                     }
@@ -210,6 +218,22 @@ fun AutoDjScreen(
                 ChipRow {
                     listOf(4, 8, 16).forEach { b ->
                         FilterChip(selected = blendBars == b, onClick = { blendBars = b }, label = { Text(stringResource(R.string.autodj_bars, b)) })
+                    }
+                }
+            }
+            item {
+                Label(stringResource(R.string.autodj_fx))
+                ChipRow {
+                    listOf(
+                        BlendFxChoice.AUTO to R.string.autodj_fx_auto,
+                        BlendFxChoice.OFF to R.string.autodj_fx_off,
+                        BlendFxChoice.ECHO to R.string.autodj_fx_echo,
+                        BlendFxChoice.REVERB to R.string.autodj_fx_reverb,
+                        BlendFxChoice.LOW_SWAP to R.string.autodj_fx_low_swap,
+                        BlendFxChoice.BAND_SWAP to R.string.autodj_fx_band_swap,
+                        BlendFxChoice.FILTER_OUT to R.string.autodj_fx_filter_out,
+                    ).forEach { (c, label) ->
+                        FilterChip(selected = blendFx == c, onClick = { blendFx = c }, label = { Text(stringResource(label)) })
                     }
                 }
             }
@@ -434,7 +458,14 @@ private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float,
                     stringResource(R.string.autodj_blend_plain, blend.bars)
                 } else {
                     stringResource(R.string.autodj_blend_tempo, blend.bars, "%+.1f".format(pct))
-                }
+                } + when (blend.fx) {
+                    chromahub.rhythm.app.shared.data.model.BlendFx.ECHO -> stringResource(R.string.autodj_blend_echo)
+                    chromahub.rhythm.app.shared.data.model.BlendFx.REVERB -> stringResource(R.string.autodj_blend_reverb)
+                    chromahub.rhythm.app.shared.data.model.BlendFx.LOW_SWAP -> stringResource(R.string.autodj_blend_low_swap)
+                    chromahub.rhythm.app.shared.data.model.BlendFx.BAND_SWAP -> stringResource(R.string.autodj_blend_band_swap)
+                    chromahub.rhythm.app.shared.data.model.BlendFx.FILTER_OUT -> stringResource(R.string.autodj_blend_filter_out)
+                    else -> ""
+                } + if (blend.mashup) stringResource(R.string.autodj_blend_mashup) else ""
                 val pair = blend.pairing?.let { p ->
                     val here = stringResource(R.string.autodj_pair_this)
                     val next = stringResource(R.string.autodj_pair_next)

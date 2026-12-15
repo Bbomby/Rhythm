@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import java.util.concurrent.TimeUnit
 import android.os.Build
 import androidx.media3.common.TrackSelectionParameters
+import chromahub.rhythm.app.shared.data.model.BlendFx
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import android.net.Uri
 import chromahub.rhythm.app.infrastructure.audio.RhythmBassBoostProcessor
@@ -97,6 +98,10 @@ class RhythmPlayerEngine(
     private val appContext: Context = context.applicationContext ?: context
     companion object {
         private const val TAG = "RhythmPlayerEngine"
+        /** Echo-out blends: where the echo starts being fed, and where the song itself is cut. */
+        private const val ECHO_SEND_FROM = 0.25f
+        private const val ECHO_CUT_AT = 0.55f
+
         /** Level of each song while a layered blend holds both up (about -1.5 dB, leaving room for the sum). */
         private const val LAYERED_HOLD = 0.84f
         private const val PREF_OFFLOAD_FAILED_FINGERPRINT = "offload_failed_build_fingerprint"
@@ -986,6 +991,12 @@ class RhythmPlayerEngine(
      * Level of the incoming song in a layered blend (the outgoing one mirrors it): up to
      * [LAYERED_HOLD] over the first quarter, held while both play, to full over the last quarter.
      */
+    /** 0 below 0, 1 above 1, an eased ramp between. */
+    private fun smooth01(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
     private fun layeredVolumeIn(progress: Float): Float {
         val p = progress.coerceIn(0f, 1f)
         return when {
@@ -1213,7 +1224,9 @@ class RhythmPlayerEngine(
 
                 val stepMs = 16L
                 var elapsed = 0L
-                val useBassSwap = settings.useBassSwap
+                // band blends do their own handover on the isolator, in place of the plain bass swap
+                val bandFx = if (settings.isManualSkip || !settings.fx.isBandBlend) BlendFx.NONE else settings.fx
+                val useBassSwap = settings.useBassSwap && bandFx == BlendFx.NONE
                 var bassSwapped = false
                 val basePlaybackParams = playerA.playbackParameters
                 val applyTempoSync = !settings.isManualSkip &&
@@ -1221,13 +1234,22 @@ class RhythmPlayerEngine(
 
                 // layered blends hold both songs up, so each band changes hands at a quarter point
                 val layered = settings.layered && useBassSwap
-                val bassSwapAt = if (!layered) 0.48f else if (settings.lowsFromOutgoing) 0.75f else 0.25f
-                val topSwapAt = if (settings.highsFromOutgoing) 0.75f else 0.25f
+                val bassSwapAt = if (!layered) 0.48f else if (settings.lowsFromOutgoing || settings.mashup) 0.75f else 0.25f
+                val topSwapAt = if (settings.highsFromOutgoing && !settings.mashup) 0.75f else 0.25f
                 var topSwapped = false
                 if (useBassSwap) {
                     incomingDeckEq?.setBassCut(true)
                     outgoingDeckEq?.resetCutImmediately()
                     if (layered) incomingDeckEq?.setTopCut(true)
+                }
+                // an effect carries the outgoing song out; layered blends keep both songs clean
+                val blendFx = if (layered || settings.isManualSkip) BlendFx.NONE else settings.fx
+                val holdBoth = blendFx == BlendFx.BAND_SWAP
+                var dryCut = false
+                if (blendFx == BlendFx.ECHO) {
+                    // three quarters of a beat: the repeats fall between the beats, not on them
+                    outgoingDeckEq?.fx?.setEchoTime(settings.fxBeatMs * 0.75f)
+                    chromahub.rhythm.app.visualizer.BlendFxState.echoMs = (settings.fxBeatMs * 0.75f).coerceIn(60f, 1000f)
                 }
                 if (applyTempoSync) {
                     preTempoSyncPlaybackParameters = basePlaybackParams
@@ -1278,8 +1300,53 @@ class RhythmPlayerEngine(
                             basePlaybackParams.pitch
                         )
                     }
-                    val volIn = (if (layered) layeredVolumeIn(progress) else calculateVolumeIn(progress, settings.curveIn)) * targetVolume
-                    val volOut = (if (layered) layeredVolumeIn(1f - progress) else calculateVolumeOut(progress, settings.curveOut)) * targetVolume
+                    val volIn = (if (layered || holdBoth) layeredVolumeIn(progress) else calculateVolumeIn(progress, settings.curveIn)) * targetVolume
+                    var volOut = (if (layered || holdBoth) layeredVolumeIn(1f - progress) else calculateVolumeOut(progress, settings.curveOut)) * targetVolume
+                    when (blendFx) {
+                        BlendFx.ECHO -> {
+                            // feed the echo, then cut the song itself and let it leave as its repeats
+                            val send = smooth01((progress - ECHO_SEND_FROM) / 0.2f)
+                            outgoingDeckEq?.fx?.setEchoSend(if (dryCut) 0f else send)
+                            if (!dryCut && progress >= ECHO_CUT_AT) {
+                                outgoingDeckEq?.fx?.setDry(0f)
+                                dryCut = true
+                            }
+                            // held up until the cut so the repeats are heard, then faded with them
+                            volOut = targetVolume * if (progress < ECHO_CUT_AT) 1f else (1f - (progress - ECHO_CUT_AT) / (1f - ECHO_CUT_AT)).coerceIn(0f, 1f)
+                            chromahub.rhythm.app.visualizer.BlendFxState.echo =
+                                send * (1f - smooth01((progress - 0.8f) / 0.2f))
+                        }
+                        BlendFx.REVERB -> {
+                            // the outgoing song dissolves into the room; the incoming one comes out of it
+                            outgoingDeckEq?.fx?.setReverbSend(smooth01(progress / 0.5f))
+                            outgoingDeckEq?.fx?.setDry(1f - 0.6f * smooth01((progress - 0.3f) / 0.5f))
+                            incomingDeckEq?.fx?.setReverbSend(0.6f * (1f - smooth01(progress / 0.45f)))
+                            chromahub.rhythm.app.visualizer.BlendFxState.reverb =
+                                kotlin.math.sin(progress * Math.PI).toFloat().coerceIn(0f, 1f)
+                        }
+                        BlendFx.LOW_SWAP -> {
+                            // one quick move at the middle, the way the bass knobs are swapped by hand
+                            val s = smooth01((progress - 0.47f) / 0.06f)
+                            incomingDeckEq?.iso?.setGains(s, 1f, 1f)
+                            outgoingDeckEq?.iso?.setGains(1f - s, 1f, 1f)
+                        }
+                        BlendFx.BAND_SWAP -> {
+                            // both songs are held up; highs change hands at a third, mids at the half, lows at two thirds
+                            val hi = smooth01((progress - 0.30f) / 0.08f)
+                            val mi = smooth01((progress - 0.46f) / 0.08f)
+                            val lo = smooth01((progress - 0.64f) / 0.05f)
+                            incomingDeckEq?.iso?.setGains(lo, mi, 1f)
+                            outgoingDeckEq?.iso?.setGains(1f - lo, 1f - mi, 1f - hi)
+                        }
+                        BlendFx.FILTER_OUT -> {
+                            // the outgoing song thins out from the bottom; the incoming bass takes its place
+                            val lo = smooth01((progress - 0.15f) / 0.30f)
+                            val mi = smooth01((progress - 0.45f) / 0.35f)
+                            outgoingDeckEq?.iso?.setGains(1f - lo, 1f - mi, 1f)
+                            incomingDeckEq?.iso?.setGains(lo, 1f, 1f)
+                        }
+                        BlendFx.NONE -> Unit
+                    }
 
                     playerA.volume = volIn.coerceIn(0f, targetVolume)
                     playerB.volume = if (outgoingDeckFinished) 0f else volOut.coerceIn(0f, targetVolume)
@@ -1300,6 +1367,7 @@ class RhythmPlayerEngine(
         } finally {
             outgoingDeckEq?.resetCutImmediately()
             incomingDeckEq?.resetCutImmediately()
+            chromahub.rhythm.app.visualizer.BlendFxState.clear()
             preTempoSyncPlaybackParameters?.let { previous ->
                 if (::playerA.isInitialized) {
                     playerA.playbackParameters = previous
