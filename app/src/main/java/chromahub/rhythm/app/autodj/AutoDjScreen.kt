@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -161,6 +162,10 @@ fun AutoDjScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // stays in view however far the list is scrolled, so a long run can always be followed
+            if (run.progress != null) {
+                stickyHeader(key = "run-status") { RunStatusBar(run) }
+            }
             item {
                 Text(
                     stringResource(R.string.autodj_intro),
@@ -351,6 +356,35 @@ private fun Label(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
     )
+}
+
+/** Where the running generation is, refreshed every few seconds so the time left keeps counting down. */
+@Composable
+private fun RunStatusBar(run: AutoDjRun.State) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            tick++
+        }
+    }
+    val line = remember(run, tick) { AutoDjRun.statusLine(context, run) }
+    val p = run.progress
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(line, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (p != null && p.total > 0) {
+            LinearProgressIndicator(progress = { p.done / p.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
 }
 
 @Composable

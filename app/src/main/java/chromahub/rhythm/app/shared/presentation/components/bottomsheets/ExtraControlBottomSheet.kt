@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -166,6 +167,7 @@ fun ExtraControlBottomSheet(
     val tertiary = MaterialTheme.colorScheme.tertiaryContainer
     val onTertiary = MaterialTheme.colorScheme.onTertiaryContainer
 
+    val autoDjRun = chromahub.rhythm.app.autodj.AutoDjRun.state.collectAsState().value
     val actions = buildList {
         onToggleFavorite?.let { toggleFavorite ->
             add(ControlAction(
@@ -281,7 +283,8 @@ fun ExtraControlBottomSheet(
             add(ControlAction(
                 icon = MaterialSymbolIcon("graphic_eq", filled = true),
                 label = context.getString(R.string.autodj_title),
-                description = context.getString(R.string.autodj_menu_desc),
+                // a mix being built says so here, so its progress can be followed from the player
+                description = if (autoDjRun.progress != null) chromahub.rhythm.app.autodj.AutoDjRun.statusLine(context, autoDjRun) else context.getString(R.string.autodj_menu_desc),
                 containerColor = secondary,
                 iconColor = onSecondary,
                 onClick = {

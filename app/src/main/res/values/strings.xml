@@ -3549,6 +3549,9 @@
     <string name="autodj_save">Save as playlist</string>
     <string name="autodj_playlist_name">Auto DJ · %1$s</string>
     <string name="autodj_saved">Saved as “%1$s”</string>
+    <string name="autodj_status_line">Analysing songs: %1$d of %2$d · %3$d%%</string>
+    <string name="autodj_eta_min">\u0020· about %1$d min left</string>
+    <string name="autodj_eta_soon">\u0020· under a minute left</string>
     <string name="autodj_notice_building">Building your mix</string>
     <string name="autodj_notice_progress_channel">Auto DJ progress</string>
     <string name="autodj_notice_ready">Your mix is ready</string>
