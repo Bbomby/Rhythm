@@ -235,7 +235,14 @@ internal fun PhraseMeter(sheet: CueSheet, positionMs: Long) {
  * being played, and what comes next. Shows nothing for any other song.
  */
 @Composable
-fun PlayerCueStrip(songId: String?, positionMs: Long, modifier: Modifier = Modifier, onSeek: (Long) -> Unit) {
+fun PlayerCueStrip(
+    songId: String?,
+    positionMs: Long,
+    modifier: Modifier = Modifier,
+    /** Only the timeline, for a layout with little room: no part names and no countdown. */
+    compact: Boolean = false,
+    onSeek: (Long) -> Unit,
+) {
     val session by AutoDjSession.active.collectAsState()
     val cueSet by AutoDjSession.cueSet.collectAsState()
     val id = songId ?: return
@@ -243,6 +250,10 @@ fun PlayerCueStrip(songId: String?, positionMs: Long, modifier: Modifier = Modif
     if (!inMix && id !in cueSet) return
     val sheet = rememberCueSheet(id) ?: return
     val (mixIn, mixOut) = remember(session, id) { AutoDjSession.pointsFor(id) }
+    if (compact) {
+        CueTimeline(sheet, modifier, height = 26.dp, positionMs = positionMs, mixInMs = mixIn, mixOutMs = mixOut, showTicks = false)
+        return
+    }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val now = sheet.sectionAt(positionMs)

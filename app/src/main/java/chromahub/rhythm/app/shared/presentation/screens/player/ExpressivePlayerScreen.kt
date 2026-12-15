@@ -1667,6 +1667,14 @@ fun ExpressivePlayerScreen(
                                             thumbSize = 18.dp
                                         )
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                                            // cue points of the song, while an Auto DJ mix or cue-points set is playing
+                                            chromahub.rhythm.app.autodj.PlayerCueStrip(
+                                                songId = song?.id,
+                                                positionMs = currentTimeMs ?: 0L,
+                                                modifier = Modifier.padding(bottom = 4.dp),
+                                                compact = true,
+                                                onSeek = { musicViewModel?.seekTo(it) },
+                                            )
                                             if (showBuffering) {
                                                 Box(
                                                     modifier = Modifier.fillMaxWidth().height(progressSlotHeight),
