@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -296,23 +297,13 @@ fun AutoDjScreen(
                 Spacer(Modifier.height(8.dp))
                 val p = progress
                 if (p != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            if (p.total == 0) stringResource(R.string.autodj_preparing) else stringResource(R.string.autodj_analysing, p.done, p.total),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (p.total > 0) {
-                            LinearProgressIndicator(progress = { p.done / p.total.toFloat() }, modifier = Modifier.fillMaxWidth())
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                        RhythmDetailActionButtonFullWidth(
-                            onClick = { AutoDjRun.cancel() },
-                            type = RhythmButtonType.Tonal,
-                            icon = MaterialSymbolIcon("close"),
-                            text = stringResource(R.string.action_cancel),
-                        )
-                    }
+                    // progress and Cancel are in the bar pinned to the top of the list, where the
+                    // mini player can never cover them
+                    Text(
+                        stringResource(R.string.autodj_running_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
                     val canRun = sourceSongs.any { TrackAnalysis.canAnalyse(it) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -546,7 +537,10 @@ private fun RunStatusBar(run: AutoDjRun.State) {
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(line, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(line, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+            TextButton(onClick = { AutoDjRun.cancel() }) { Text(stringResource(R.string.action_cancel)) }
+        }
         if (p != null && p.total > 0) {
             LinearProgressIndicator(progress = { p.done / p.total.toFloat() }, modifier = Modifier.fillMaxWidth())
         } else {
