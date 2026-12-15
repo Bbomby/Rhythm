@@ -89,6 +89,13 @@ object AutoDj {
     private const val NEW_ANALYSIS_BUDGET = 60
     private const val PARALLEL = 3
 
+    /** The songs of a cue-points set: [songs] in their own order, up to about [minutes] of music. */
+    internal fun cueSet(songs: List<Song>, minutes: Int): List<Song> {
+        val targetMs = minutes * 60_000L
+        var total = 0L
+        return songs.takeWhile { s -> (total < targetMs).also { total += s.duration.coerceAtLeast(0) } }
+    }
+
     /**
      * Generates a mix.
      *
@@ -108,7 +115,9 @@ object AutoDj {
     ): Result {
         val app = context.applicationContext
         val usable = (listOfNotNull(seed) + source).distinctBy { it.id }.filter { TrackAnalysis.canAnalyse(it) }
-        val pick = if (analyseAll) {
+        val pick = if (cuesOnly) {
+            cueSet(usable, options.targetMinutes)
+        } else if (analyseAll) {
             usable
         } else {
             // everything already analysed costs nothing; top up with songs not analysed yet

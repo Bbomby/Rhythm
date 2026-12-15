@@ -32,6 +32,14 @@ class PreloadController(
 ) {
     companion object {
         private const val TAG = "PreloadController"
+
+        /** Queue positions worth handing to the preload manager: the [limit] songs after [current]. */
+        internal fun windowIndices(current: Int, limit: Int, size: Int): IntRange {
+            if (size <= 0 || limit <= 0 || current < 0) return IntRange.EMPTY
+            val first = current + 1
+            val last = minOf(current + limit, size - 1)
+            return if (first > last) IntRange.EMPTY else first..last
+        }
     }
 
     private var preloadManager: DefaultPreloadManager? = null
@@ -59,23 +67,44 @@ class PreloadController(
         }
     }
 
+    private var queue: List<MediaItem> = emptyList()
+    private val held = LinkedHashMap<MediaItem, Int>()
+
     fun setPlayingIndex(index: Int) {
         targetPreloadStatusControl.currentPlayingIndex = index
         preloadManager?.setCurrentPlayingIndex(index)
-        preloadManager?.invalidate()
+        syncWindow()
     }
 
     fun addOrUpdateQueue(mediaItems: List<MediaItem>) {
+        queue = mediaItems
+        syncWindow()
+    }
+
+    /**
+     * Hands the preload manager only the songs it may preload (the next few after the playing one).
+     * It walks every source it holds one inside the other when it skips them, so holding a whole
+     * long queue (about a thousand songs) overflows the stack.
+     */
+    private fun syncWindow() {
         val manager = preloadManager ?: return
-        
-        // Add items to preload manager with their list index as ranking data
-        mediaItems.forEachIndexed { index, mediaItem ->
-            manager.add(mediaItem, index)
+        val current = targetPreloadStatusControl.currentPlayingIndex
+        val wanted = LinkedHashMap<MediaItem, Int>()
+        if (current != C.INDEX_UNSET) {
+            for (i in windowIndices(current, targetPreloadStatusControl.preloadLimit, queue.size)) wanted[queue[i]] = i
+        }
+        held.keys.filter { it !in wanted }.forEach { manager.remove(it); held.remove(it) }
+        for ((item, i) in wanted) {
+            if (held[item] != i) {
+                manager.add(item, i)
+                held[item] = i
+            }
         }
         manager.invalidate()
     }
 
     fun remove(mediaItem: MediaItem) {
+        held.remove(mediaItem)
         preloadManager?.remove(mediaItem)
     }
 
@@ -84,6 +113,8 @@ class PreloadController(
     }
 
     fun release() {
+        held.clear()
+        queue = emptyList()
         preloadManager?.release()
         preloadManager = null
     }
