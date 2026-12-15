@@ -201,6 +201,8 @@ fun VisualizerScreen(musicViewModel: MusicViewModel, onBack: () -> Unit) {
     LaunchedEffect(quality) { NativeVisualizer.nativeSetOptions(handle, quality, 2.0f, cycleSeconds.toFloat().coerceAtLeast(1f)) }
     LaunchedEffect(fpsCap, glView) { glView?.fpsCap = fpsCap }
     LaunchedEffect(vizChromatic, chromaIntensity, glView) { glView?.setChromatic(if (vizChromatic) chromaIntensity else 0f) }
+    val vizParallax by settings.visualizerParallax.collectAsState()
+    ParallaxEffect(enabled = vizParallax && glView != null) { x, y -> glView?.setParallax(x, y, if (vizParallax) 1f else 0f) }
 
     fun load(i: Int) {
         val list = presets
@@ -952,6 +954,16 @@ private fun VisualizerSettingsSheet(
                     Text("Colour channels jitter with bass / mids / treble", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(checked = vizChromaticSetting, onCheckedChange = { settings.setVisualizerChromatic(it) })
+            }
+            if (hasParallaxSensor(LocalContext.current)) {
+                val parallaxSetting by settings.visualizerParallax.collectAsState()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Motion parallax")
+                        Text("Tilting the phone shifts the layers for a sense of depth", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = parallaxSetting, onCheckedChange = { settings.setVisualizerParallax(it) })
+                }
             }
             if (vizChromaticSetting) {
                 val uiStrength by settings.uiChromaStrength.collectAsState()

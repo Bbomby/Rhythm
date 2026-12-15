@@ -114,9 +114,9 @@ class SceneSeederTest {
             "file:a.milk", "A",
             listOf(
                 LayerSpec("video:x.mp4", "x", kind = LayerSpec.KIND_VIDEO, entry = LayerSpec.ENTRY_BOOKEND, fx = 10, fxFolds = 5, fxSync = false),
-                LayerSpec("classic", "Radial", kind = LayerSpec.KIND_CLASSIC, style = 4, fx = 15, fxFolds = 2),
+                LayerSpec("classic", "Radial", kind = LayerSpec.KIND_CLASSIC, style = 4, fx = 15, fxFolds = 2, fxSpeed = 2f, fxTwist = 0.5f, fxDepth = 0.75f),
             ),
-            LayerMapping(fx = 7, detail = 2, sync = false),
+            LayerMapping(fx = 7, detail = 2, sync = false, speed = 0.5f, twist = -0.25f, depth = 1.5f),
         )
         assertEquals(scene, Scene.parse(scene.toJson()))
     }
@@ -193,7 +193,15 @@ class SceneSeederTest {
     @Test
     fun mappingListMatchesTheEngine() {
         // rhythm-viz render::mapping::MAP_COUNT
-        assertEquals(20, LayerSpec.FX_NAMES.size)
+        assertEquals(22, LayerSpec.FX_NAMES.size)
+        // every mapping can be reached through exactly one family
+        val reachable = LayerSpec.FAMILIES.flatMap { f -> f.variants.map { it.fx } }
+        assertEquals(LayerSpec.FX_NAMES.indices.toSet(), reachable.toSet())
+        LayerSpec.FX_NAMES.indices.forEach { fx -> assertEquals(1, LayerSpec.FAMILIES.count { f -> f.variants.any { it.fx == fx } }) }
+        // a twisted look and its plain twin are told apart, and a scene round-trips the shared controls
+        val tunnel = LayerSpec.familyOf(5)
+        assertEquals("Vortex", tunnel.variantOf(LayerMapping(fx = 5, twist = 0.5f)).name)
+        assertEquals("Round", tunnel.variantOf(LayerMapping(fx = 5)).name)
         assertNotEquals(LayerSpec.FX_NAMES[0], LayerSpec.FX_NAMES[1])
     }
 }

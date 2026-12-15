@@ -3548,6 +3548,11 @@
     <string name="autodj_save">Save as playlist</string>
     <string name="autodj_playlist_name">Auto DJ · %1$s</string>
     <string name="autodj_saved">Saved as “%1$s”</string>
+    <string name="autodj_notice_building">Building your mix</string>
+    <string name="autodj_notice_progress_channel">Auto DJ progress</string>
+    <string name="autodj_notice_ready">Your mix is ready</string>
+    <string name="autodj_notice_ready_text">%1$d songs · about %2$d min. Open Auto DJ to play it.</string>
+    <string name="autodj_notice_too_few">Not enough songs could be analysed to build a mix.</string>
     <string name="autodj_bpm">%1$d BPM</string>
     <string name="autodj_blend_plain">%1$d-bar blend</string>
     <string name="autodj_riddim">Riddim %1$d%%</string>

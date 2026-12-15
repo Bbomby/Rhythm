@@ -105,6 +105,10 @@ struct Layer {
     fx: i32,
     fx_folds: i32,
     fx_sync: bool,
+    /// shared mapping controls: clock rate, swirl with distance from the centre, and zoom
+    fx_speed: f32,
+    fx_twist: f32,
+    fx_depth: f32,
 }
 
 impl Layer {
@@ -126,6 +130,9 @@ impl Layer {
             fx: 0,
             fx_folds: 4,
             fx_sync: true,
+            fx_speed: 1.0,
+            fx_twist: 0.0,
+            fx_depth: 1.0,
         }
     }
 }
@@ -148,6 +155,9 @@ struct State {
     /// visualizer chromatic aberration intensity (0 = off) and smoothed per-channel amounts
     chroma: f32,
     chroma_amp: [f32; 3],
+    /// motion parallax: target tilt x, y in -1..1 and strength, and the smoothed tilt
+    parallax: [f32; 3],
+    parallax_now: [f32; 2],
     time: f32,
     classic_audio: crate::render::classic::ClassicAudio,
     palette: [[f32; 3]; 2],
@@ -359,6 +369,8 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         log: Vec::new(),
         chroma: 0.0,
         chroma_amp: [0.0; 3],
+        parallax: [0.0; 3],
+        parallax_now: [0.0; 2],
         time: 0.0,
         classic_audio: crate::render::classic::ClassicAudio::new(),
         palette: [[0.55, 0.65, 1.0], [1.0, 0.45, 0.8]],
@@ -515,6 +527,19 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
             l.fx = fx.clamp(0, crate::render::mapping::MAP_COUNT - 1);
             l.fx_folds = detail.clamp(1, 6);
             l.fx_sync = sync != JNI_FALSE;
+        }
+    });
+}
+
+/// The controls every mapping shares: `speed` scales its clock (1 = normal), `twist` -1..1 swirls
+/// it with distance from the centre (0 = none), `depth` 0.5..2 zooms it (1 = normal).
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetLayerKnobs(_env: JNIEnv, _c: JClass, h: jlong, layer: jint, speed: jfloat, twist: jfloat, depth: jfloat) {
+    with(h, |s| {
+        if let Some(l) = s.layers.get_mut(layer.max(0) as usize) {
+            l.fx_speed = speed.clamp(0.0, 4.0);
+            l.fx_twist = twist.clamp(-1.0, 1.0);
+            l.fx_depth = depth.clamp(0.5, 2.0);
         }
     });
 }
@@ -732,7 +757,7 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
                 for x in c.log.drain(..) {
                     log::warn!("{x}");
                 }
-                mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: false, video: false, map: l.fx, detail: l.fx_folds, map_time: if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 } });
+                mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: false, video: false, map: l.fx, detail: l.fx_folds, map_time: l.fx_speed * if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 }, twist: l.fx_twist, depth: l.fx_depth });
                 continue;
             }
             if l.kind == 2 {
@@ -743,7 +768,7 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
                 let pulse = ((frame.imm_rel[0] - 0.8) / 1.4).clamp(0.0, 1.0);
                 // mappings are applied in the mixer for every layer kind
                 v.render(out, (sw.abs(), sh), pulse);
-                mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: true, video: true, map: l.fx, detail: l.fx_folds, map_time: if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 } });
+                mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: true, video: true, map: l.fx, detail: l.fx_folds, map_time: l.fx_speed * if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 }, twist: l.fx_twist, depth: l.fx_depth });
                 continue;
             }
             let Some(r) = l.renderer.as_mut() else { continue };
@@ -754,7 +779,7 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
             }
             r.output = target.map(|t| (t.fbo, t.w, t.h));
             r.render(&mut l.engine);
-            mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: true, video: false, map: l.fx, detail: l.fx_folds, map_time: if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 } });
+            mix.push(crate::render::mixer::LayerMix { target: i, blend: l.blend, opacity: l.opacity * l.gate * l.vis, auto_exposure: true, video: false, map: l.fx, detail: l.fx_folds, map_time: l.fx_speed * if l.fx_sync { s.beat_clock } else { s.time * (0.85 + 0.1 * (i % 4) as f32) + i as f32 * 3.7 }, twist: l.fx_twist, depth: l.fx_depth });
             if !r.log.is_empty() {
                 let lines: Vec<String> = r.log.drain(..).collect();
                 for x in lines {
@@ -765,7 +790,13 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
         }
         if use_mixer {
             let chroma = if use_chroma { Some([s.chroma_amp[0], s.chroma_amp[1], s.chroma_amp[2], s.time]) } else { None };
+            // sensor events arrive at their own rate: ease towards them so the picture glides
+            let k = (dt.max(0.0) * 14.0).min(1.0);
+            for a in 0..2 {
+                s.parallax_now[a] += (s.parallax[a] - s.parallax_now[a]) * k;
+            }
             if let Some(m) = s.mixer.as_mut() {
+                m.parallax = [s.parallax_now[0], s.parallax_now[1], s.parallax[2]];
                 let lv = s.classic_audio.lvl;
                 let audio = crate::render::mixer::MapAudio { bands: [lv[0], lv[1], lv[2]], beat: s.beat_env };
                 m.draw(&mix, sw.abs(), sh, chroma, audio);
@@ -976,6 +1007,12 @@ pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nat
 #[no_mangle]
 pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetChromatic(_env: JNIEnv, _c: JClass, h: jlong, intensity: jfloat) {
     with(h, |s| s.chroma = intensity.clamp(0.0, 2.0));
+}
+
+/// Motion parallax: tilt `x`, `y` in -1..1 along the screen axes; `strength` 0 = off.
+#[no_mangle]
+pub extern "system" fn Java_chromahub_rhythm_app_visualizer_NativeVisualizer_nativeSetParallax(_env: JNIEnv, _c: JClass, h: jlong, x: jfloat, y: jfloat, strength: jfloat) {
+    with(h, |s| s.parallax = [x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0), strength.clamp(0.0, 2.0)]);
 }
 
 /// Layer kind: 0 MilkDrop preset, 1 classic style (`style` index), 2 video.

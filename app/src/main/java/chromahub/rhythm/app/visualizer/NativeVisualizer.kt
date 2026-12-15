@@ -68,6 +68,9 @@ object NativeVisualizer {
     @JvmStatic external fun nativeDescribe(name: String, text: String, out: FloatArray): Boolean
 
     /** Video layer mapping: fx 0 = none, 1 = fractal mirror (KIFS) with 1..6 folds. */
+    /** The controls every mapping shares: clock rate (1 = normal), twist -1..1, depth 0.5..2. */
+    @JvmStatic external fun nativeSetLayerKnobs(handle: Long, layer: Int, speed: Float, twist: Float, depth: Float)
+
     @JvmStatic external fun nativeSetLayerFx(handle: Long, layer: Int, fx: Int, detail: Int, sync: Boolean)
 
     /** Song tempo for tempo-synced mappings. */
@@ -78,6 +81,9 @@ object NativeVisualizer {
 
     /** Chromatic aberration over the visualizer (per-band jitter, no glitch); 0 = off. */
     @JvmStatic external fun nativeSetChromatic(handle: Long, intensity: Float)
+
+    /** Motion parallax: tilt x, y in -1..1 along the screen axes; strength 0 = off. */
+    @JvmStatic external fun nativeSetParallax(handle: Long, x: Float, y: Float, strength: Float)
 
     /** kind: 0 MilkDrop preset, 1 classic style, 2 video. */
     @JvmStatic external fun nativeSetLayerKind(handle: Long, layer: Int, kind: Int, style: Int)

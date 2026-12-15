@@ -68,6 +68,11 @@ class VisualizerSettings private constructor(context: Context) {
     val visualizerChromatic: StateFlow<Boolean> = _visualizerChromatic.asStateFlow()
     fun setVisualizerChromatic(v: Boolean) = put(_visualizerChromatic, v) { putBoolean(K_VIZ_CHROMA, v) }
 
+    /** Motion parallax: tilting the phone shifts the visualizer layers, deeper layers less. */
+    private val _visualizerParallax = bool(K_VIZ_PARALLAX, false)
+    val visualizerParallax: StateFlow<Boolean> = _visualizerParallax.asStateFlow()
+    fun setVisualizerParallax(v: Boolean) = put(_visualizerParallax, v) { putBoolean(K_VIZ_PARALLAX, v) }
+
     /** Thin always-visible progress line + seek bar in the visualizer controls. */
     private val _showProgress = bool(K_PROGRESS, true)
     val showProgress: StateFlow<Boolean> = _showProgress.asStateFlow()
@@ -181,6 +186,7 @@ class VisualizerSettings private constructor(context: Context) {
         private const val K_PHRASES = "phrases_per_change"
         private const val K_CHROMA = "player_chromatic"
         private const val K_VIZ_CHROMA = "visualizer_chromatic"
+        private const val K_VIZ_PARALLAX = "visualizer_parallax"
         private const val K_PROGRESS = "visualizer_progress"
         private const val K_CHROMA_INT = "player_chromatic_intensity"
 

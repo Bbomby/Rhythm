@@ -22,6 +22,9 @@ void main() {
 }
 "#;
 
+/// Largest parallax shift of the top layer, as a share of the screen, at strength 1.
+const PARALLAX_SHIFT: f32 = 0.04;
+
 const FS_HEAD: &str = r#"#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -30,18 +33,21 @@ uniform sampler2D u_rd;  // reaction-diffusion state (mapping 15)
 uniform int u_map;       // layer mapping (render::mapping), 0 = none
 uniform vec4 u_mp;       // x detail 1..6, y time, z beat envelope, w target aspect
 uniform vec3 u_ab;       // bass, mids, treble 0..1
+uniform vec2 u_mk;       // shared mapping controls: x twist -1..1, y depth (zoom) 0.5..2
 uniform float u_g;       // effective opacity (opacity * audio gate)
 uniform int u_mode;
 uniform float u_auto;    // 1 = auto exposure for overlays
 uniform float u_budget;  // 1/sqrt(overlay count) for accumulating modes
 uniform int u_video;     // 1 = layer is a video clip
+uniform vec3 u_par;      // motion parallax: xy shift of this layer, z zoom that hides the edges
 out vec4 o_color;
 const vec3 W = vec3(0.299, 0.587, 0.114);
 "#;
 
 const FS_MAIN: &str = r#"
 void main() {
-    vec3 c = u_map > 0 ? mapped(v_uv) : texture(u_tex, v_uv).rgb;
+    vec2 uv = (v_uv - 0.5) * u_par.z + 0.5 + u_par.xy;
+    vec3 c = u_map > 0 ? mapped(uv) : texture(u_tex, uv).rgb;
     if (u_video == 1 && u_mode == 6) {
         // video luma key. Footage is often bright across the whole frame (neon tunnels),
         // where the preset key would hide it completely. Never darken the clip, lift dark
@@ -124,6 +130,11 @@ pub struct Mixer {
     l_map: Option<glow::NativeUniformLocation>,
     l_mp: Option<glow::NativeUniformLocation>,
     l_ab: Option<glow::NativeUniformLocation>,
+    l_par: Option<glow::NativeUniformLocation>,
+    l_mk: Option<glow::NativeUniformLocation>,
+    /// Motion parallax: tilt x, y in -1..1 and strength (0 = off). Layers further up the stack
+    /// shift more than the base, which is what gives the stack its depth.
+    pub parallax: [f32; 3],
     rd: Option<crate::render::mapping::ReactionDiffusion>,
     rd_failed: bool,
     /// set when an optional feature could not start (logged by the caller)
@@ -151,6 +162,9 @@ pub struct LayerMix {
     pub map: i32,
     pub detail: i32,
     pub map_time: f32,
+    /// shared mapping controls: swirl -1..1 (0 = none) and zoom 0.5..2 (1 = none)
+    pub twist: f32,
+    pub depth: f32,
 }
 
 /// Music for the mappings this frame.
@@ -224,6 +238,9 @@ impl Mixer {
             l_map: gl.get_uniform_location(prog, "u_map"),
             l_mp: gl.get_uniform_location(prog, "u_mp"),
             l_ab: gl.get_uniform_location(prog, "u_ab"),
+            l_par: gl.get_uniform_location(prog, "u_par"),
+            l_mk: gl.get_uniform_location(prog, "u_mk"),
+            parallax: [0.0; 3],
             rd: None,
             rd_failed: false,
             last_error: None,
@@ -333,6 +350,9 @@ impl Mixer {
             gl.uniform_1_f32(self.l_budget.as_ref(), 1.0 / overlays.sqrt());
             for (i, l) in layers.iter().enumerate() {
                 let Some(t) = self.targets.get(l.target) else { continue };
+                let depth = if layers.len() <= 1 { 0.6 } else { 0.3 + 0.7 * i as f32 / (layers.len() - 1) as f32 };
+                let shift = PARALLAX_SHIFT * self.parallax[2].clamp(0.0, 2.0) * depth;
+                gl.uniform_3_f32(self.l_par.as_ref(), self.parallax[0] * shift, self.parallax[1] * shift, 1.0 - 2.0 * shift);
                 gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
                 gl.generate_mipmap(glow::TEXTURE_2D);
                 gl.uniform_1_f32(self.l_auto.as_ref(), if i == 0 || !l.auto_exposure { 0.0 } else { 1.0 });
@@ -341,6 +361,7 @@ impl Mixer {
                 let map = if l.map == 15 && self.rd.is_none() { 7 } else { l.map };
                 gl.uniform_1_i32(self.l_map.as_ref(), map.clamp(0, crate::render::mapping::MAP_COUNT - 1));
                 gl.uniform_4_f32(self.l_mp.as_ref(), l.detail.clamp(1, 6) as f32, l.map_time, audio.beat, aspect);
+                gl.uniform_2_f32(self.l_mk.as_ref(), l.twist.clamp(-1.0, 1.0), l.depth.clamp(0.5, 2.0));
                 let g = l.opacity.clamp(0.0, 1.0);
                 if i == 0 {
                     // base layer: opaque (opacity dims it towards black)

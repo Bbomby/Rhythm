@@ -31,12 +31,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +46,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
 import chromahub.rhythm.app.shared.data.model.Playlist
@@ -56,9 +58,6 @@ import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonTy
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmDetailActionButtonFullWidth
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.visualizer.NativeVisualizer
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
@@ -85,7 +84,6 @@ fun AutoDjScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val currentSong by musicViewModel.currentSong.collectAsState()
 
     var sourceId by rememberSaveable { mutableStateOf(initialPlaylistId ?: SOURCE_LIBRARY) }
@@ -95,48 +93,61 @@ fun AutoDjScreen(
     var harmonic by rememberSaveable { mutableStateOf(true) }
     var fromCurrent by rememberSaveable { mutableStateOf(false) }
 
-    var job by remember { mutableStateOf<Job?>(null) }
-    var progress by remember { mutableStateOf<AutoDj.Progress?>(null) }
-    var result by remember { mutableStateOf<AutoDj.Result?>(null) }
+    // the run belongs to the app, not to this screen: it survives rotation and leaving the screen
+    val run by AutoDjRun.state.collectAsState()
+    val progress = run.progress
+    val result = run.result
 
     val sourcePlaylist = playlists.firstOrNull { it.id == sourceId }
     val sourceSongs: List<Song> = sourcePlaylist?.songs ?: library
     LaunchedEffect(sourceId) { if (sourceId != SOURCE_LIBRARY) onSourceSelected(sourceId) }
-    val sourceName = sourcePlaylist?.name ?: stringResource(R.string.library)
+    val pickedName = sourcePlaylist?.name ?: stringResource(R.string.library)
+    // what the shown result was made from, which may differ from the source picked since
+    val sourceName = run.sourceName.ifEmpty { pickedName }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    AutoDjRun.screenVisible = true
+                    AutoDjRun.dismissNotice(context)
+                }
+                Lifecycle.Event.ON_PAUSE -> AutoDjRun.screenVisible = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            AutoDjRun.screenVisible = false
+        }
+    }
+    LaunchedEffect(run.error) {
+        run.error?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            AutoDjRun.errorShown()
+        }
+    }
     val seedable = currentSong?.takeIf { TrackAnalysis.canAnalyse(it) }
 
     fun generate() {
-        job?.cancel()
-        result = null
-        progress = AutoDj.Progress(0, 0)
-        job = scope.launch {
-            try {
-                result = AutoDj.generate(
-                    context = context,
-                    seed = seedable.takeIf { fromCurrent },
-                    source = sourceSongs,
-                    options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars),
-                    // a playlist is analysed in full; the library is sampled so the first run stays short
-                    analyseAll = sourcePlaylist != null,
-                    onProgress = { progress = it },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Toast.makeText(context, context.getString(R.string.autodj_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-            } finally {
-                progress = null
-            }
-        }
+        AutoDjRun.start(
+            context = context,
+            seed = seedable.takeIf { fromCurrent },
+            source = sourceSongs,
+            options = AutoDjOptions(targetMinutes = minutes, arc = arc, harmonic = harmonic, maxBlendBars = blendBars),
+            // a playlist is analysed in full; the library is sampled so the first run stays short
+            analyseAll = sourcePlaylist != null,
+            sourceName = pickedName,
+        )
     }
 
     FixedHeaderScreen(
         title = stringResource(R.string.autodj_title),
         showBackButton = true,
-        onBackClick = {
-            job?.cancel()
-            onBack()
-        },
+        // leaving the screen does not stop a running generation: only Cancel does
+        onBackClick = onBack,
     ) { modifier ->
         LazyColumn(
             modifier = modifier.fillMaxSize(),
@@ -228,7 +239,7 @@ fun AutoDjScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                         RhythmDetailActionButtonFullWidth(
-                            onClick = { job?.cancel() },
+                            onClick = { AutoDjRun.cancel() },
                             type = RhythmButtonType.Tonal,
                             icon = MaterialSymbolIcon("close"),
                             text = stringResource(R.string.action_cancel),

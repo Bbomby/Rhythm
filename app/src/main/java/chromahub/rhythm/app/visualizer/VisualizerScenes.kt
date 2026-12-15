@@ -35,9 +35,13 @@ data class LayerSpec(
     val fxFolds: Int = 4,
     /** follow the shared tempo clock so synced layers move together on the beat */
     val fxSync: Boolean = true,
+    /** shared mapping controls: clock rate (1 = normal), twist -1..1, depth 0.5..2 */
+    val fxSpeed: Float = 1f,
+    val fxTwist: Float = 0f,
+    val fxDepth: Float = 1f,
 ) {
-    val mapping: LayerMapping get() = LayerMapping(fx, fxFolds, fxSync)
-    fun withMapping(m: LayerMapping) = copy(fx = m.fx, fxFolds = m.detail, fxSync = m.sync)
+    val mapping: LayerMapping get() = LayerMapping(fx, fxFolds, fxSync, fxSpeed, fxTwist, fxDepth)
+    fun withMapping(m: LayerMapping) = copy(fx = m.fx, fxFolds = m.detail, fxSync = m.sync, fxSpeed = m.speed, fxTwist = m.twist, fxDepth = m.depth)
 
     companion object {
         const val BLEND_NORMAL = 0
@@ -52,6 +56,17 @@ data class LayerSpec(
         /** order shown in the UI (luma key first: best for stacking) */
         val BLEND_ORDER = listOf(BLEND_KEY, BLEND_SCREEN, BLEND_LIGHTEN, BLEND_ADD, BLEND_NORMAL, BLEND_MULTIPLY, BLEND_DARKEN)
         val BAND_NAMES = listOf("Always", "Bass", "Mids", "Treble")
+
+        /**
+         * What a layer is for. Picking a role sets the blend and opacity that suit it, so a layer
+         * can be placed without knowing the blend modes; both can still be changed afterwards.
+         */
+        val ROLES = listOf(
+            LayerRole("Background", BLEND_NORMAL, 1f),
+            LayerRole("Hero", BLEND_KEY, 0.9f),
+            LayerRole("Overlay", BLEND_SCREEN, 0.55f),
+            LayerRole("Texture", BLEND_MULTIPLY, 0.6f),
+        )
 
         const val ENTRY_START = 0
         const val ENTRY_AFTER_PHRASES = 1
@@ -70,14 +85,60 @@ data class LayerSpec(
         const val FX_KIFS = 1
         /** index = mapping id; must match rhythm-viz render::mapping::MAP_NAMES */
         val FX_NAMES = listOf(
-            "Normal", "Fractal mirror", "Kaleidoscope", "Polygon tunnel", "Log-polar", "Tunnel", "Sphere", "Warp", "Möbius", "Wormhole",
-            "Raymarched", "Corridor", "Truchet", "Hex tiles", "Flow advection", "Reaction-diffusion", "Torus tunnel", "Cube", "Sphere field", "Skull",
+            "Flat", "Mandala", "Kaleidoscope", "Polygon tunnel", "Infinite zoom", "Tunnel", "Sphere", "Warp", "Lens bend", "Wormhole",
+            "Shapes", "Corridor", "Maze tiles", "Hex tiles", "Liquid", "Cells", "Ring tunnel", "Cube", "Sphere field", "Skull",
+            "Rings", "Warp speed",
         )
+
+        /**
+         * The mappings grouped by what the viewer sees. The picker shows the families first and
+         * the variants of the chosen one second; every variant shares the same controls.
+         */
+        val FAMILIES = listOf(
+            MapFamily("Flat", listOf(MapVariant("Flat", 0))),
+            MapFamily("Tunnel", listOf(
+                MapVariant("Round", 5), MapVariant("Vortex", 5, twist = 0.5f), MapVariant("Polygon", 3),
+                MapVariant("Corridor", 11), MapVariant("Wormhole", 9), MapVariant("Ring", 16),
+                MapVariant("Rings", 20), MapVariant("Warp speed", 21),
+            )),
+            MapFamily("Zoom", listOf(MapVariant("Infinite zoom", 4), MapVariant("Spiral zoom", 4, twist = 0.4f), MapVariant("Lens bend", 8))),
+            MapFamily("Mirror", listOf(MapVariant("Kaleidoscope", 2), MapVariant("Mandala", 1))),
+            MapFamily("Tiles", listOf(MapVariant("Maze", 12), MapVariant("Hex", 13))),
+            MapFamily("Liquid", listOf(MapVariant("Warp", 7), MapVariant("Flow", 14), MapVariant("Cells", 15))),
+            MapFamily("Object", listOf(
+                MapVariant("Sphere", 6), MapVariant("Cube", 17), MapVariant("Shapes", 10),
+                MapVariant("Sphere field", 18), MapVariant("Skull", 19),
+            )),
+        )
+
+        fun familyOf(fx: Int): MapFamily = FAMILIES.firstOrNull { f -> f.variants.any { it.fx == fx } } ?: FAMILIES[0]
     }
 }
 
-/** Mapping settings for one layer: mapping id, 1..6 detail, tempo sync. */
-data class LayerMapping(val fx: Int = LayerSpec.FX_NONE, val detail: Int = 4, val sync: Boolean = true)
+/**
+ * Mapping settings for one layer: mapping id, 1..6 detail, tempo sync, and the three controls
+ * every mapping shares: clock rate (1 = normal), twist -1..1 and depth (zoom) 0.5..2.
+ */
+data class LayerMapping(
+    val fx: Int = LayerSpec.FX_NONE,
+    val detail: Int = 4,
+    val sync: Boolean = true,
+    val speed: Float = 1f,
+    val twist: Float = 0f,
+    val depth: Float = 1f,
+)
+
+/** A layer role and the blend and opacity it starts with. */
+data class LayerRole(val name: String, val blend: Int, val opacity: Float)
+
+/** One look inside a [MapFamily]: a mapping id, and the twist it starts with when two looks share an id. */
+data class MapVariant(val name: String, val fx: Int, val twist: Float = 0f)
+
+data class MapFamily(val name: String, val variants: List<MapVariant>) {
+    /** The variant [m] is showing. Looks that share a mapping id are told apart by whether it is twisted. */
+    fun variantOf(m: LayerMapping): MapVariant =
+        variants.firstOrNull { it.fx == m.fx && (it.twist != 0f) == (m.twist != 0f) } ?: variants.firstOrNull { it.fx == m.fx } ?: variants[0]
+}
 
 /** A saved visual setup: base preset + up to 11 layers, optionally tied to a song. */
 data class Scene(val basePresetId: String, val baseName: String, val layers: List<LayerSpec>, val baseMap: LayerMapping = LayerMapping()) {
@@ -88,6 +149,9 @@ data class Scene(val basePresetId: String, val baseName: String, val layers: Lis
         put("baseFx", baseMap.fx)
         put("baseFxDetail", baseMap.detail)
         put("baseFxSync", baseMap.sync)
+        put("baseFxSpeed", baseMap.speed.toDouble())
+        put("baseFxTwist", baseMap.twist.toDouble())
+        put("baseFxDepth", baseMap.depth.toDouble())
         put("layers", JSONArray().apply {
             layers.forEach { l ->
                 put(JSONObject().apply {
@@ -104,6 +168,9 @@ data class Scene(val basePresetId: String, val baseName: String, val layers: Lis
                     put("fx", l.fx)
                     put("fxFolds", l.fxFolds)
                     put("fxSync", l.fxSync)
+                    put("fxSpeed", l.fxSpeed.toDouble())
+                    put("fxTwist", l.fxTwist.toDouble())
+                    put("fxDepth", l.fxDepth.toDouble())
                 })
             }
         })
@@ -132,9 +199,17 @@ data class Scene(val basePresetId: String, val baseName: String, val layers: Lis
                         fx = l.optInt("fx", LayerSpec.FX_NONE),
                         fxFolds = l.optInt("fxFolds", 4).coerceIn(1, 6),
                         fxSync = l.optBoolean("fxSync", true),
+                        fxSpeed = l.optDouble("fxSpeed", 1.0).toFloat().coerceIn(0f, 4f),
+                        fxTwist = l.optDouble("fxTwist", 0.0).toFloat().coerceIn(-1f, 1f),
+                        fxDepth = l.optDouble("fxDepth", 1.0).toFloat().coerceIn(0.5f, 2f),
                     )
                 },
-                baseMap = LayerMapping(o.optInt("baseFx", 0), o.optInt("baseFxDetail", 4).coerceIn(1, 6), o.optBoolean("baseFxSync", true)),
+                baseMap = LayerMapping(
+                    o.optInt("baseFx", 0), o.optInt("baseFxDetail", 4).coerceIn(1, 6), o.optBoolean("baseFxSync", true),
+                    o.optDouble("baseFxSpeed", 1.0).toFloat().coerceIn(0f, 4f),
+                    o.optDouble("baseFxTwist", 0.0).toFloat().coerceIn(-1f, 1f),
+                    o.optDouble("baseFxDepth", 1.0).toFloat().coerceIn(0.5f, 2f),
+                ),
             )
         }.getOrNull()
     }

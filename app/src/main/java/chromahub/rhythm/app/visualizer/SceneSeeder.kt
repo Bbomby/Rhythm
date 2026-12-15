@@ -151,7 +151,7 @@ object SceneSeeder {
     /** High energy: hard geometric mappings; low energy: flowing ones. `gentle` keeps the base readable. */
     private fun pickMapping(rnd: Random, energy: Float, gentle: Boolean): LayerMapping {
         // 19 (Skull) is left to manual use: it is too heavy for older phone GPUs (8 fps on a Pixel 3)
-        val hot = listOf(1, 2, 5, 8, 10, 12, 13, 9, 3, 16, 17, 18)
+        val hot = listOf(1, 2, 5, 8, 10, 12, 13, 9, 3, 16, 17, 18, 20, 21)
         val cool = listOf(7, 14, 4, 6, 15, 11, 16)
         val soft = listOf(7, 14, 4, 2)
         val list = when {

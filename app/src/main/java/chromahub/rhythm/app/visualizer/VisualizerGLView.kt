@@ -191,7 +191,10 @@ class VisualizerGLView(context: Context, private val handle: Long) : GLSurfaceVi
     }
 
     fun setLayerFx(layer: Int, m: LayerMapping) {
-        queueEvent { NativeVisualizer.nativeSetLayerFx(handle, layer, m.fx, m.detail, m.sync) }
+        queueEvent {
+            NativeVisualizer.nativeSetLayerFx(handle, layer, m.fx, m.detail, m.sync)
+            NativeVisualizer.nativeSetLayerKnobs(handle, layer, m.speed, m.twist, m.depth)
+        }
     }
 
     fun setTempo(bpm: Float) {
@@ -204,6 +207,10 @@ class VisualizerGLView(context: Context, private val handle: Long) : GLSurfaceVi
 
     fun setChromatic(intensity: Float) {
         queueEvent { NativeVisualizer.nativeSetChromatic(handle, intensity) }
+    }
+
+    fun setParallax(x: Float, y: Float, strength: Float) {
+        queueEvent { NativeVisualizer.nativeSetParallax(handle, x, y, strength) }
     }
 
     fun setAlbumArt(bitmap: Bitmap?) {

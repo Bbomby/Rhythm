@@ -7,12 +7,13 @@
 use glow::HasContext;
 
 pub const MAP_NONE: i32 = 0;
-pub const MAP_COUNT: i32 = 20;
+pub const MAP_COUNT: i32 = 22;
 
 /// UI names, index = mapping id (keep in sync with LayerSpec.FX_NAMES in the app).
-pub const MAP_NAMES: [&str; 20] = [
-    "Normal", "Fractal mirror", "Kaleidoscope", "Polygon tunnel", "Log-polar", "Tunnel", "Sphere", "Warp", "Möbius", "Wormhole",
-    "Raymarched", "Corridor", "Truchet", "Hex tiles", "Flow advection", "Reaction-diffusion", "Torus tunnel", "Cube", "Sphere field", "Skull",
+pub const MAP_NAMES: [&str; 22] = [
+    "Flat", "Mandala", "Kaleidoscope", "Polygon tunnel", "Infinite zoom", "Tunnel", "Sphere", "Warp", "Lens bend", "Wormhole",
+    "Shapes", "Corridor", "Maze tiles", "Hex tiles", "Liquid", "Cells", "Ring tunnel", "Cube", "Sphere field", "Skull",
+    "Rings", "Warp speed",
 ];
 
 /// GLSL ES 3.00 mapping library. Needs `u_tex`, `u_rd`, `u_map`, `u_mp`, `u_ab` and `W`
@@ -93,7 +94,11 @@ float hexd(vec2 p) { p = abs(p); return max(dot(p, vec2(0.8660254, 0.5)), p.y); 
 vec3 mapped(vec2 uv) {
     float d = u_mp.x, t = u_mp.y, beat = u_mp.z;
     float bass = u_ab.x, mid = u_ab.y, tre = u_ab.z;
-    vec2 p = toC(uv);
+    // the controls every mapping shares: depth zooms the picture it starts from, twist swirls it
+    // further the further out it is (which is what turns a tunnel into a vortex)
+    vec2 p = toC(uv) / u_mk.y;
+    p = rot(u_mk.x * 2.5 * length(p)) * p;
+    uv = fromC(p);
     int m = u_map;
     // mappings magnify detail roughly with their detail setting
     float mag = 1.0 + 0.5 * d;
@@ -313,6 +318,24 @@ vec3 mapped(vec2 uv) {
         n.xz = rot(t * 0.5 + mid) * n.xz;
         vec2 sp = vec2(atan(n.x, n.z) / PI * ceil(d * 0.5), asin(clamp(n.y, -1.0, 1.0)) / PI * ceil(d * 0.5) + 0.5);
         return S(sp) * lit * exp(-tt * 0.17);
+    }
+    if (m == 20) { // rings: one ring repeated down the tunnel, each showing a slice of the layer
+        float r = max(length(p), 1e-3), a = atan(p.y, p.x);
+        float k = (0.35 / r + t * 0.5 + beat * 0.25) * (1.0 + 0.5 * d), ring = fract(k);
+        float w = 0.45 + 0.25 * bass;
+        float band = smoothstep(0.0, 0.06, ring) * smoothstep(w + 0.06, w, ring);
+        vec3 c = S(vec2(a / PI * 0.5 + floor(k) * 0.13 + t * 0.03, 0.5 + (ring - 0.25) * 0.6));
+        return c * band * clamp(r * 1.8, 0.0, 1.0);
+    }
+    if (m == 21) { // warp speed: the layer drawn out into streaks that rush past
+        float r = max(length(p), 1e-3), a = atan(p.y, p.x) / (2.0 * PI) + 0.5;
+        float n = 24.0 * d, cell = floor(a * n), f = fract(a * n);
+        float h1 = fract(sin(cell * 127.1) * 43758.5453), h2 = fract(sin(cell * 311.7) * 24634.63);
+        float z = 0.25 / r + t * (0.6 + 1.2 * h1) + beat * 0.3 + h2;
+        float len = 0.25 + 0.5 * h2 + 0.3 * bass;
+        float streak = smoothstep(len, 0.0, fract(z)) * smoothstep(0.5, 0.15, abs(f - 0.5));
+        vec3 c = S(vec2(h1, h2 + floor(z) * 0.37));
+        return c * streak * (0.4 + 1.6 * streak) * clamp(r * 2.5, 0.0, 1.0);
     }
     return S(uv);
 }

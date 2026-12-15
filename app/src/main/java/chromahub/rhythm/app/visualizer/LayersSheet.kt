@@ -273,6 +273,12 @@ fun LayersSheet(
                                 onLayersChange(layers.map { it.withMapping(m) })
                             },
                         )
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Role", style = MaterialTheme.typography.bodySmall)
+                            LayerSpec.ROLES.forEach { r ->
+                                FilterChip(selected = l.blend == r.blend, onClick = { update(i) { it.copy(blend = r.blend, opacity = r.opacity) } }, label = { Text(r.name) })
+                            }
+                        }
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             LayerSpec.BLEND_ORDER.forEach { b ->
                                 FilterChip(selected = l.blend == b, onClick = { update(i) { it.copy(blend = b) } }, label = { Text(LayerSpec.BLEND_NAMES[b]) })
@@ -361,8 +367,10 @@ fun LayersSheet(
 
 
 /**
- * Mapping picker shared by the base row and every layer card: mapping, 1..6 detail,
- * tempo sync, and "Apply to all" (copies this mapping to the base and every layer).
+ * Mapping picker shared by the base row and every layer card. First the family (what the viewer
+ * sees), then the look within it, then the same controls whatever was picked: speed, detail and
+ * beat sync, with twist and depth one tap further in. "Apply to all" copies the mapping to the
+ * base and every layer.
  */
 @Composable
 fun MappingControls(
@@ -372,21 +380,48 @@ fun MappingControls(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
+        val family = LayerSpec.familyOf(mapping.fx)
+        val variant = family.variantOf(mapping)
+        var more by remember { mutableStateOf(false) }
         Text("Mapping", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            LayerSpec.FX_NAMES.forEachIndexed { f, n ->
-                FilterChip(selected = mapping.fx == f, onClick = { onChange(mapping.copy(fx = f)) }, label = { Text(n) })
+            LayerSpec.FAMILIES.forEach { f ->
+                FilterChip(
+                    selected = f === family,
+                    onClick = { if (f !== family) onChange(mapping.copy(fx = f.variants[0].fx, twist = f.variants[0].twist)) },
+                    label = { Text(f.name) },
+                )
+            }
+        }
+        if (family.variants.size > 1) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                family.variants.forEach { v ->
+                    FilterChip(selected = v === variant, onClick = { onChange(mapping.copy(fx = v.fx, twist = v.twist)) }, label = { Text(v.name) })
+                }
             }
         }
         if (mapping.fx != LayerSpec.FX_NONE) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Detail", style = MaterialTheme.typography.bodySmall)
-                (1..6).forEach { k ->
-                    FilterChip(selected = mapping.detail == k, onClick = { onChange(mapping.copy(detail = k)) }, label = { Text("$k") })
+                Text("Speed", style = MaterialTheme.typography.bodySmall)
+                listOf(0.25f to "¼×", 0.5f to "½×", 1f to "1×", 2f to "2×").forEach { (s, label) ->
+                    FilterChip(selected = mapping.speed == s, onClick = { onChange(mapping.copy(speed = s)) }, label = { Text(label) })
                 }
                 Spacer(Modifier.width(6.dp))
                 FilterChip(selected = mapping.sync, onClick = { onChange(mapping.copy(sync = !mapping.sync)) }, label = { Text("Sync to beat") })
+                FilterChip(selected = more, onClick = { more = !more }, label = { Text("More") })
                 TextButton(onClick = { onApplyAll(mapping) }) { Text("Apply to all") }
+            }
+            if (more) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Detail", style = MaterialTheme.typography.bodySmall)
+                    (1..6).forEach { k ->
+                        FilterChip(selected = mapping.detail == k, onClick = { onChange(mapping.copy(detail = k)) }, label = { Text("$k") })
+                    }
+                }
+                Text("Twist ${(mapping.twist * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                VizSlider(value = mapping.twist, onValueChange = { onChange(mapping.copy(twist = if (kotlin.math.abs(it) < 0.04f) 0f else it)) }, range = -1f..1f)
+                Text("Depth ${(mapping.depth * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                VizSlider(value = mapping.depth, onValueChange = { onChange(mapping.copy(depth = it)) }, range = 0.5f..2f)
             }
         }
     }
