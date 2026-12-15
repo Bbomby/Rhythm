@@ -122,7 +122,7 @@ object TrackAnalysis {
     // analysis and re-reading the file's tags, which is slow across a whole library.
     private var profileCache: ConcurrentHashMap<String, Pair<String, TrackProfile>>? = null
     @Volatile private var profilesDirty = false
-    private const val PROFILE_FORMAT = 6
+    private const val PROFILE_FORMAT = 7
 
     private fun profilesFile(context: Context) = File(SongStructure.mapFile(context, "x").parentFile, "autodj_profiles.json")
 
@@ -168,6 +168,7 @@ object TrackAnalysis {
                                     mashOutMs = o.optLong("mashOut", -1),
                                     dropInMs = o.optLong("dropIn", -1),
                                     dropOutMs = o.optLong("dropOut", -1),
+                                    dropStartMs = o.optLong("dropStart", -1),
                                     dropShare = o.optDouble("dropShare", 0.0).toFloat(),
                                     mix = o.optJSONObject("mix")?.let { m ->
                                         fun grid(k: String) = m.getJSONArray(k).let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }
@@ -222,6 +223,7 @@ object TrackAnalysis {
                         put("mashOut", p.mashOutMs)
                         put("dropIn", p.dropInMs)
                         put("dropOut", p.dropOutMs)
+                        put("dropStart", p.dropStartMs)
                         put("dropShare", p.dropShare.toDouble())
                         p.mix?.let { m ->
                             fun grid(v: FloatArray) = JSONArray().apply { v.forEach { put(it.toDouble()) } }

@@ -60,6 +60,8 @@ data class TrackProfile(
     val dropInMs: Long = -1,
     /** End of the last drop, on a phrase: everything after it is wind-down; -1 when unusable. */
     val dropOutMs: Long = -1,
+    /** Where the first drop lands, on a phrase; -1 without a drop. */
+    val dropStartMs: Long = -1,
     /** Share of the song that is drop, 0..1. */
     val dropShare: Float = 0f,
 ) {
@@ -257,6 +259,7 @@ object MixPoints {
             mashOutMs = mashOut(map, ::snap, introEnd, mixOut, beatMs),
             dropInMs = dropIn(map, ::snap, mixIn, beatMs),
             dropOutMs = dropOut(map, ::snap, introEnd, mixOut, beatMs),
+            dropStartMs = map.sections.firstOrNull { it.kind == "drop" }?.let { snap((it.start * 1000f).roundToLong()) } ?: -1,
             dropShare = if (total > 0) {
                 (map.sections.filter { it.kind == "drop" }.sumOf { (it.end - it.start).toDouble() } * 1000.0 / total).toFloat().coerceIn(0f, 1f)
             } else {
@@ -328,10 +331,13 @@ object MixPoints {
         }
         val early = !mash && dropOut > 0
         val outMs = if (mash) a.mashOutMs else if (early) dropOut else a.mixOutMs
-        val outBeats = (a.endMs - outMs) / a.beatMs
-        // ... and come in on the run-up to the next drop, not at the top of the intro
-        val enter = style.enterAtBuild && b.dropInMs > b.mixInMs
-        val inBeats = ((if (enter) b.dropInMs else b.introEndMs) - b.mixInMs) / b.beatMs
+        // An early exit blends over the end of the drop, not after it: the blend finishes as the
+        // drop does, so the room for it is the drop itself, not what follows.
+        val outBeats = if (early) (outMs - a.introEndMs).coerceAtLeast(0) / a.beatMs else (a.endMs - outMs) / a.beatMs
+        // ... and the next song comes in on the run-up to its first drop, which lands as the blend
+        // ends: one drop hands over to the next with no quiet stretch between them
+        val enter = style.enterAtBuild && b.dropStartMs > b.mixInMs
+        val inBeats = ((if (enter) b.dropStartMs else b.introEndMs) - b.mixInMs) / b.beatMs
         // beats that cannot be matched clash when layered: keep that blend short
         val pairing = pairing(a, b)
         // songs that fight each other get a short blend even when their tempos match
@@ -348,21 +354,21 @@ object MixPoints {
             else -> 4
         }
         val durationMs = (beats * a.beatMs).roundToInt()
-            .coerceAtMost((a.endMs - outMs).toInt().coerceAtLeast(1_000))
+            .coerceAtMost((if (early) outMs - a.introEndMs else a.endMs - outMs).toInt().coerceAtLeast(1_000))
         // detected phrases are not exactly 16 nominal beats apart: a phrase that misses the
         // ideal start by under a beat is still the right one, and the blend is trimmed to fit
         val latest = a.endMs - durationMs + a.beatMs.roundToLong()
         val phraseMs = a.beatMs * BEATS_PER_PHRASE
         // out cue: the start of a real outro; without one, the last phrase that fits before the end
-        val point = if (mash || early || a.hasOutro) outMs else (a.outPhrasesMs.lastOrNull { it <= latest }
+        val point = if (early) outMs - durationMs else if (mash || a.hasOutro) outMs else (a.outPhrasesMs.lastOrNull { it <= latest }
             ?: (a.mixOutMs + (floor((latest - a.mixOutMs) / phraseMs).coerceAtLeast(0f) * phraseMs).roundToLong()))
             .coerceAtLeast(a.mixOutMs)
         // in cue: the phrase that puts the end of the incoming intro (its build or drop) at the end
         // of the blend, so a long intro is not played in full after the outgoing song has left
         val wanted = b.introEndMs - (beats * b.beatMs).roundToLong()
         val start = if (enter) {
-            // the blend ends as the build begins
-            (b.dropInMs - (beats * b.beatMs).roundToLong()).coerceAtLeast(b.mixInMs)
+            // the blend ends as the drop lands
+            (b.dropStartMs - (beats * b.beatMs).roundToLong()).coerceAtLeast(b.mixInMs)
         } else {
             b.inPhrasesMs.minByOrNull { abs(it - wanted) }?.takeIf { it >= b.mixInMs } ?: b.mixInMs
         }

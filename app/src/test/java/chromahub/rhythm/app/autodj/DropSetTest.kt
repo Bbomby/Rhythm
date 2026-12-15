@@ -35,6 +35,7 @@ class DropSetTest {
         val p = song("a")
         assertEquals(32_000L, p.dropInMs)
         assertEquals(192_000L, p.dropOutMs)
+        assertEquals(48_000L, p.dropStartMs)
         assertEquals(112_000L, p.mashOutMs)
         assertEquals(0.5f, p.dropShare, 0.01f)
     }
@@ -42,17 +43,18 @@ class DropSetTest {
     @Test
     fun dropHeavyLeavesAfterTheLastDropAndComesInOnTheBuild() {
         val plan = MixPoints.plan(song("a"), song("b"), maxBars = 8, style = BlendStyle(enterAtBuild = true, leaveAfterDrops = true))
-        assertEquals(192_000L, plan.transitionPointMs)
-        // an 8-bar blend that ends as the build begins
+        // an 8-bar blend over the end of the last drop: it finishes as that drop does (192 s) ...
+        assertEquals(176_000L, plan.transitionPointMs)
         assertEquals(16_000, plan.durationMs)
-        assertEquals(16_000L, plan.startPositionMs)
+        // ... and as the next song's drop lands (48 s), its build having played underneath
+        assertEquals(32_000L, plan.startPositionMs)
     }
 
     @Test
     fun neverStopLeavesAfterTheFirstDrop() {
         val plan = MixPoints.plan(song("a"), song("b"), maxBars = 8, style = BlendStyle(enterAtBuild = true, leaveAfterFirstDrop = true))
-        assertEquals(112_000L, plan.transitionPointMs)
-        assertEquals(16_000L, plan.startPositionMs)
+        assertEquals(96_000L, plan.transitionPointMs)
+        assertEquals(32_000L, plan.startPositionMs)
     }
 
     @Test
@@ -63,7 +65,7 @@ class DropSetTest {
         assertTrue(mix.blends.isNotEmpty())
         assertTrue(mix.blends.all { it.layered || it.fx != BlendFx.NONE })
         assertTrue(mix.blends.none { it.fx == BlendFx.ECHO })
-        assertTrue(mix.blends.all { it.transitionPointMs == 112_000L })
+        assertTrue(mix.blends.all { it.transitionPointMs == 96_000L })
     }
 
     @Test
