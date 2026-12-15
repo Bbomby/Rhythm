@@ -3561,6 +3561,8 @@
     <string name="cue_break">Break</string>
     <string name="cue_outro">Outro</string>
     <string name="cue_part">Part</string>
+    <string name="cue_next_part">Next part</string>
+    <string name="autodj_summary_energy">Energy: %1$s</string>
     <string name="cue_starts_in">%1$s in</string>
     <string name="cue_ends_in">%1$s ends in</string>
     <string name="cue_phrase_bar">Bar %1$d of %2$d in this phrase</string>

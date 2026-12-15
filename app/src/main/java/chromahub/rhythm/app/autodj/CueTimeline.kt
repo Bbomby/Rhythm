@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
 
+private val NAMED_PARTS = setOf("intro", "build", "drop", "break", "outro")
+
 /**
  * The colour a part of a song is drawn in. Fixed hues, so a drop looks the same in every theme
  * and the parts can be told apart at a glance; intro and outro stay neutral.
@@ -161,7 +163,8 @@ internal fun CueLabels(sheet: CueSheet, positionMs: Long?, onJump: ((Long) -> Un
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    cueLabel(s.kind),
+                    // a sliver of a part has no room for its name: the colour says what it is
+                    if ((s.endMs - s.startMs) / total < 0.08f) " " else cueLabel(s.kind),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (on) MaterialTheme.colorScheme.surface else c,
@@ -187,7 +190,11 @@ internal fun CueCountdownChip(c: CueCountdown) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            stringResource(if (c.endsCurrent) R.string.cue_ends_in else R.string.cue_starts_in, cueLabel(c.kind)),
+            stringResource(
+                if (c.endsCurrent) R.string.cue_ends_in else R.string.cue_starts_in,
+                // a part the analysis could not name is announced as the next part, not as "Part"
+                if (c.kind in NAMED_PARTS) cueLabel(c.kind) else stringResource(R.string.cue_next_part),
+            ),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )

@@ -361,6 +361,14 @@ fun AutoDjScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            // which energy shape was drawn, when there was more than one to draw from
+                            r.mix.arc?.takeIf { !r.cuesOnly }?.let { arc ->
+                                Text(
+                                    stringResource(R.string.autodj_summary_energy, stringResource(arcLabel(arc))),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (r.skipped > 0) {
                                 Text(
                                     stringResource(R.string.autodj_skipped, r.skipped),
@@ -416,6 +424,16 @@ private fun Label(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
     )
+}
+
+private fun arcLabel(arc: EnergyArc): Int = when (arc) {
+    EnergyArc.WAVE -> R.string.autodj_arc_wave
+    EnergyArc.BUILD -> R.string.autodj_arc_build
+    EnergyArc.STEADY -> R.string.autodj_arc_steady
+    EnergyArc.COOL_DOWN -> R.string.autodj_arc_cool
+    EnergyArc.MASHUP -> R.string.autodj_arc_mashup
+    EnergyArc.DROP_HEAVY -> R.string.autodj_arc_drop_heavy
+    EnergyArc.NEVER_STOP -> R.string.autodj_arc_never_stop
 }
 
 private val BLEND_BARS = listOf(4, 8, 16)
