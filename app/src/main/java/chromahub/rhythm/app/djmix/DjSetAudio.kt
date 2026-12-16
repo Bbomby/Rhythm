@@ -8,6 +8,7 @@ package chromahub.rhythm.app.djmix
 import java.io.Closeable
 import java.io.File
 import java.io.InterruptedIOException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -30,16 +31,29 @@ class DjSetAudio(private val plan: DjPlan, private val dir: File, private val op
         val from = spec.events.first().at
         val to = spec.events.last().let { if (it.op == DjPlan.Op.STOP) it.at + plan.sampleRate else Long.MAX_VALUE }
         private var job: Future<SpooledPcm?>? = null
+        /** The song as soon as its beginning can be read; null when it cannot be. */
+        private var first = CompletableFuture<SpooledPcm?>()
         private var pcm: SpooledPcm? = null
         @Volatile private var wanted = false
 
         fun prepare() {
             if (job != null) return
             wanted = true
+            val begun = CompletableFuture<SpooledPcm?>()
+            first = begun
             val file = File(dir, "deck$i-${names.incrementAndGet()}.pcm")
             job = worker.submit<SpooledPcm?> {
-                val s = open(i)
-                try { SpooledPcm.prepare(s, plan.sampleRate, spec.stretch, file) { closed || !wanted } } finally { (s as? Closeable)?.close() }
+                try {
+                    val s = open(i)
+                    try {
+                        SpooledPcm.prepare(s, plan.sampleRate, spec.stretch, file, { begun.complete(it) }) { closed || !wanted }.also { begun.complete(it) }
+                    } finally {
+                        (s as? Closeable)?.close()
+                    }
+                } catch (e: Throwable) {
+                    begun.completeExceptionally(e)
+                    throw e
+                }
             }
         }
 
@@ -56,7 +70,7 @@ class DjSetAudio(private val plan: DjPlan, private val dir: File, private val op
             pcm?.let { return it }
             prepare()
             return try {
-                (job!!.get() ?: throw java.io.IOException("song ${spec.trackId} could not be read")).also { pcm = it }
+                (first.get() ?: throw java.io.IOException("song ${spec.trackId} could not be read")).also { pcm = it }
             } catch (e: InterruptedException) {
                 throw InterruptedIOException()
             } catch (e: ExecutionException) {

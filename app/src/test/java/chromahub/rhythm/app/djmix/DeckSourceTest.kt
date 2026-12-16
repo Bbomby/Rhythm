@@ -110,6 +110,45 @@ class DeckSourceTest {
     @Test fun emptyInputIsRefused() = assertNull(SpooledPcm.prepare(Gen(44_100, 2, 0) { _, _ -> 0.0 }, 44_100, 1.0, dir.newFile()))
     @Test fun closingDeletesTheFile() { val f = dir.newFile(); val p = SpooledPcm.prepare(Gen(44_100, 2, 100) { _, _ -> 0.1 }, 44_100, 1.0, f); assertNotNull(p); p!!.close() }
 
+    /** Hands over [free] frames, then waits for [gate]; fails there if [broken]. */
+    private class Slow(private val total: Int, private val free: Int, private val gate: java.util.concurrent.CountDownLatch, private val broken: Boolean = false) : PcmStream {
+        override val sampleRate = 44_100
+        override val channels = 1
+        private var at = 0
+        override fun read(out: FloatArray): Int {
+            if (at >= free) { gate.await(); if (broken) throw java.io.IOException("card removed") }
+            val n = minOf(out.size, total - at); if (n <= 0) return -1
+            for (i in 0 until n) out[i] = ((at + i) % 1000) / 2000f
+            at += n; return n
+        }
+    }
+    private fun growing(s: PcmStream): Pair<SpooledPcm, java.util.concurrent.Future<SpooledPcm?>> {
+        val first = java.util.concurrent.CompletableFuture<SpooledPcm>(); val w = java.util.concurrent.Executors.newSingleThreadExecutor(); val f = dir.newFile()
+        val job = w.submit<SpooledPcm?> { SpooledPcm.prepare(s, 44_100, 1.0, f, { first.complete(it) }) }; w.shutdown()
+        return first.get(20, java.util.concurrent.TimeUnit.SECONDS) to job
+    }
+
+    @Test fun aSongCanBeReadWhileTheRestIsStillComing() {
+        val gate = java.util.concurrent.CountDownLatch(1); val total = 2_500_000
+        val (p, job) = growing(Slow(total, 1_100_000, gate))
+        assertFalse(job.isDone); assertEquals(.1, p.sample(1_000_200, 0), 1e-6); assertTrue(p.frames > total)
+        val later = java.util.concurrent.CompletableFuture.supplyAsync { p.sample(2_400_300, 1) }
+        Thread.sleep(100); assertFalse(later.isDone)
+        gate.countDown(); assertEquals(.15, later.get(20, java.util.concurrent.TimeUnit.SECONDS), 1e-6)
+        assertTrue(p === job.get()); assertEquals(total.toLong(), p.frames)
+        for (i in listOf(0L, 1_048_575L, 1_048_576L, 2_097_151L, 2_097_152L, total - 1L)) assertEquals("at $i", (i % 1000) / 2000.0, p.sample(i, 0), 1e-6)
+        assertEquals(0.0, p.sample(total.toLong(), 0), 0.0)
+    }
+    @Test fun aSongThatBreaksOffIsAnErrorNotAnEndlessWait() {
+        val gate = java.util.concurrent.CountDownLatch(1); val (p, _) = growing(Slow(2_500_000, 1_100_000, gate, broken = true)); gate.countDown()
+        assertTrue(runCatching { p.sample(2_400_000, 0) }.exceptionOrNull() is java.io.IOException)
+    }
+    @Test fun waitingForASongCanBeStopped() {
+        val gate = java.util.concurrent.CountDownLatch(1); val (p, job) = growing(Slow(2_500_000, 1_100_000, gate)); var e: Throwable? = null
+        val t = Thread { e = runCatching { p.sample(2_400_000, 0) }.exceptionOrNull() }; t.start(); Thread.sleep(50); t.interrupt(); t.join(5_000)
+        assertTrue("$e", e is java.io.InterruptedIOException); gate.countDown(); job.get(); assertEquals(0.0, p.sample(2_400_000, 0), 1e-6)
+    }
+
     @Test fun stretchingDoesNotFadeInTheFirstHit() {
         val p = prepare(Gen(44_100, 2, 44_100) { i, _ -> 0.5 * kotlin.math.cos(i * 0.05) }, 44_100, 1.03)
         assertEquals(0.5, p.sample(0, 0), 0.001)

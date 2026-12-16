@@ -7,11 +7,15 @@ package chromahub.rhythm.app.djmix
 
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -36,40 +40,94 @@ interface PcmStream {
  * A deck's audio as a file of 24-bit stereo at the plan's rate and the deck's speed, memory-mapped.
  * Loops, jumps and backspins need random access to a song that may be an hour long; the file gives
  * that without holding the song in the heap. Prepared before the song is needed, deleted afterwards.
+ *
+ * It can be read while it is still being written: whoever asks for a place that is not there yet waits for it.
  */
-class SpooledPcm private constructor(private val file: File, private val map: Array<MappedByteBuffer>, override val frames: Long) : PcmSource, Closeable {
+class SpooledPcm private constructor(private val file: File) : PcmSource, Closeable {
+    private val lock = ReentrantLock()
+    private val grown = lock.newCondition()
+    @Volatile private var map = emptyArray<MappedByteBuffer>()
+    /** Frames that can be read. Written after [map], so seeing the one means seeing the other. */
+    @Volatile private var ready = 0L
+    @Volatile private var whole = false
+    private var problem: Throwable? = null
+
+    /** The song's length; without an end for as long as it is not known. */
+    override val frames: Long get() = if (whole) ready else ENDLESS
+
     override fun sample(frame: Long, channel: Int): Double {
+        if (frame >= ready && !await(frame)) return 0.0
         val m = map[(frame shr WINDOW_BITS).toInt()]
         val at = (frame and WINDOW_MASK).toInt() * FRAME + channel * 3
         return ((m.getShort(at + 1).toInt() shl 8) or (m.get(at).toInt() and 255)) / 8388608.0
     }
+
+    /** False when the song ends before [frame]. */
+    private fun await(frame: Long): Boolean {
+        try {
+            lock.lockInterruptibly()
+            try {
+                while (frame >= ready && !whole) {
+                    problem?.let { throw IOException("the song could not be read to its end", it) }
+                    grown.await()
+                }
+                return frame < ready
+            } finally {
+                lock.unlock()
+            }
+        } catch (e: InterruptedException) {
+            throw InterruptedIOException()
+        }
+    }
+
+    private fun add(window: MappedByteBuffer?, frames: Long, last: Boolean) = lock.withLock {
+        if (window != null) map += window.apply { order(ByteOrder.LITTLE_ENDIAN) }
+        ready = frames
+        if (last) whole = true
+        grown.signalAll()
+    }
+
+    private fun fail(e: Throwable) = lock.withLock { problem = e; grown.signalAll() }
 
     /** The mapping itself is released by the garbage collector; the file only has to lose its name. */
     override fun close() { file.delete() }
 
     companion object {
         private const val FRAME = 6
-        private const val WINDOW_BITS = 25 // frames in one mapping
+        private const val WINDOW_BITS = 20 // frames in one mapping: 11 s at 96 kHz, and what has to be there before it can be read
+        private const val ENDLESS = Long.MAX_VALUE / 4
         private const val WINDOW_MASK = (1L shl WINDOW_BITS) - 1
 
         /**
          * Runs [input] through channel mapping, resampling and stretching into [file].
          * @param speed playback speed with the pitch kept; 1.0 is untouched.
          * @param cancelled polled between blocks; a cancelled preparation leaves no file.
+         * @param started called once, as soon as the first part can be read; the song goes on growing until this function returns.
          */
-        fun prepare(input: PcmStream, outRate: Int, speed: Double, file: File, cancelled: () -> Boolean = { false }): SpooledPcm? {
+        fun prepare(input: PcmStream, outRate: Int, speed: Double, file: File, started: (SpooledPcm) -> Unit = {}, cancelled: () -> Boolean = { false }): SpooledPcm? {
             var done = false
+            val pcm = SpooledPcm(file)
+            var error: Throwable = IOException("cancelled")
             try {
                 RandomAccessFile(file, "rw").use { f ->
                     f.setLength(0)
                     val ch = f.channel
                     val bytes = ByteBuffer.allocateDirect(FRAME * 10_000).order(ByteOrder.LITTLE_ENDIAN)
                     var frames = 0L
+                    var mapped = 0L
+                    fun flush() { bytes.flip(); while (bytes.hasRemaining()) ch.write(bytes); bytes.clear() }
+                    fun map(n: Long, last: Boolean) {
+                        pcm.add(if (n > 0) ch.map(FileChannel.MapMode.READ_ONLY, mapped * FRAME, n * FRAME) else null, mapped + n, last)
+                        val first = mapped == 0L
+                        mapped += n
+                        if (first) started(pcm)
+                    }
                     val sink = FrameSink { l, r ->
                         put24(bytes, l)
                         put24(bytes, r)
                         frames++
-                        if (!bytes.hasRemaining()) { bytes.flip(); while (bytes.hasRemaining()) ch.write(bytes); bytes.clear() }
+                        if (!bytes.hasRemaining()) flush()
+                        if (frames and WINDOW_MASK == 0L) { flush(); map(1L shl WINDOW_BITS, false) }
                     }
                     val stretch = if (abs(speed - 1) < 1e-6) null else WsolaStretch(outRate, speed, sink)
                     val toRate: FrameSink = stretch ?: sink
@@ -88,20 +146,17 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
                     }
                     resample?.finish()
                     stretch?.finish()
-                    bytes.flip()
-                    while (bytes.hasRemaining()) ch.write(bytes)
+                    flush()
                     if (frames == 0L) return null
-                    val size = frames * FRAME
-                    val window = FRAME.toLong() shl WINDOW_BITS
-                    val maps = Array(((size - 1) / window).toInt() + 1) { k ->
-                        val from = k * window
-                        ch.map(FileChannel.MapMode.READ_ONLY, from, min(size - from, window)).apply { order(ByteOrder.LITTLE_ENDIAN) }
-                    }
+                    map(frames - mapped, true)
                     done = true
-                    return SpooledPcm(file, maps, frames)
+                    return pcm
                 }
+            } catch (e: Throwable) {
+                error = e
+                throw e
             } finally {
-                if (!done) file.delete()
+                if (!done) { pcm.fail(error); file.delete() }
             }
         }
 

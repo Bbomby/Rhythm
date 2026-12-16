@@ -130,6 +130,13 @@ class DjSetTest {
             assertArrayEquals(both.copyOf(200), left, 0f); assertArrayEquals(both.copyOfRange(200, 400), right, 0f)
         }
     }
+    @Test fun theSetStartsBeforeItsFirstSongIsFullyDecoded() {
+        val s = set(List(2) { grid() }); val gate = java.util.concurrent.CountDownLatch(1); val out = FloatArray(2_000)
+        val held = object : PcmStream { private val t = Tone(200.0, rate, 300); override val sampleRate = rate; override val channels = 1; private var n = 0
+            override fun read(out: FloatArray): Int { if (n > 1_100_000) gate.await(); return t.read(out).also { n += it } } }
+        val audio = DjSetAudio(s.plan, tmp.newFolder("e")) { held }
+        try { assertEquals(1_000, java.util.concurrent.CompletableFuture.supplyAsync { audio.read(0, out, 1_000) }.get(20, java.util.concurrent.TimeUnit.SECONDS)); assertTrue(out.any { it != 0f }) } finally { gate.countDown(); audio.close() }
+    }
     @Test fun aSongThatCannotBeReadIsReportedNotPlayedAsSilence() {
         val s = set(List(2) { grid() })
         DjSetAudio(s.plan, tmp.newFolder("d")) { throw java.io.IOException("gone") }.use { a -> assertTrue(runCatching { a.read(0, FloatArray(200), 100) }.exceptionOrNull() is java.io.IOException) }
