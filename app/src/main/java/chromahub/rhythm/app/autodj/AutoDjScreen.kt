@@ -284,6 +284,10 @@ fun AutoDjScreen(
             }
             item {
                 SwitchRow(stringResource(R.string.autodj_harmonic), stringResource(R.string.autodj_harmonic_desc), harmonic) { harmonic = it }
+                val cuesOnPlayer by remember { CueDisplay.onPlayer(context) }.collectAsState()
+                SwitchRow(stringResource(R.string.autodj_cues_on_player), stringResource(R.string.autodj_cues_on_player_desc), cuesOnPlayer) {
+                    CueDisplay.setOnPlayer(context, it)
+                }
                 if (seedable != null) {
                     SwitchRow(
                         stringResource(R.string.autodj_from_current),
