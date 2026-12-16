@@ -57,7 +57,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
     private val pre = DoubleArray(BLOCK * 2)
 
     /** First output frame at which this deck can sound; blocks before it are skipped. */
-    private val firstAt = spec.events.first().at
+    internal val firstAt = spec.events.first().at
     private var started = false
 
     // transport
@@ -476,7 +476,8 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
         val start = if (warmUp == null) 0 else (to - warmUp) / DeckProcessor.BLOCK * DeckProcessor.BLOCK
         if (position == 0L && t == 0L && start > 0) {
             for (v in voices) {
-                var b = 0L
+                // a deck that has not started, or is already done, has nothing to keep in step
+                var b = if (v.endAt <= start) start else v.deck.firstAt / DeckProcessor.BLOCK * DeckProcessor.BLOCK
                 val end = minOf(start, v.endAt)
                 while (b < end) {
                     if (b and 0xFFFFF == 0L && stop()) return

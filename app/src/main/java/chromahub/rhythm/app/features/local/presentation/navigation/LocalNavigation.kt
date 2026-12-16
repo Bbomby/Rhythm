@@ -2573,7 +2573,10 @@ private fun LocalNavigationContent(
                             }
                         },
                         onPlayMixHere = { mix ->
-                            if (mix.isNotEmpty() && mix.all { it.id in streamingSongIds }) {
+                            if (chromahub.rhythm.app.djmix.DjSets.isSet(mix)) {
+                                // the DJ engine reads the songs from this device, also those of a streaming library
+                                viewModel.playQueue(mix, enableShuffle = false, startIndex = 0)
+                            } else if (mix.isNotEmpty() && mix.all { it.id in streamingSongIds }) {
                                 chromahub.rhythm.app.autodj.AutoDjSession.playWithoutOpeningPlayer()
                                 playStreamingMappedQueue(mix, 0, false)
                             } else {

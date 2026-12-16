@@ -6,6 +6,7 @@
 package chromahub.rhythm.app.infrastructure.service.player
 
 import android.content.Context
+import chromahub.rhythm.app.djmix.DjSets
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
@@ -77,7 +78,8 @@ class PreloadController(
     }
 
     fun addOrUpdateQueue(mediaItems: List<MediaItem>) {
-        queue = mediaItems
+        // the songs of a DJ set come from one mixer that runs front to back: reading ahead would make it jump about
+        queue = if (mediaItems.any(DjSets::owns)) emptyList() else mediaItems
         syncWindow()
     }
 

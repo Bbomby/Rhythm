@@ -145,6 +145,8 @@ class TransitionController(
     }
 
     private fun canSchedule(player: Player = engine.masterPlayer): Boolean {
+        // the songs of a DJ set are already mixed into one another
+        if (chromahub.rhythm.app.djmix.DjSets.owns(player.currentMediaItem)) return false
         return TransitionSchedulingPolicy.shouldSchedule(
             isPlaying = player.isPlaying,
             // an Auto DJ mix is blended even when plain crossfade is switched off
@@ -213,6 +215,7 @@ class TransitionController(
                     return
                 }
                 lastScheduledQueueSnapshot = null
+                chromahub.rhythm.app.djmix.DjSets.onItem(mediaItem)
                 Log.d(TAG, "onMediaItemTransition: ${mediaItem?.mediaId} (reason=$reason)")
                 engine.setPauseAtEndOfMediaItems(false)
 

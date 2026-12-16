@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import chromahub.rhythm.app.djmix.DjSets
 import chromahub.rhythm.app.R
 
 private val NAMED_PARTS = setOf("intro", "build", "drop", "break", "outro")
@@ -71,11 +72,20 @@ internal fun cueLabel(kind: String): String = stringResource(
 
 /** The cue sheet of a song that has been analysed, or null. */
 @Composable
-internal fun rememberCueSheet(songId: String?): CueSheet? {
+internal fun rememberCueSheet(songId: String?, asHeard: Boolean = false): CueSheet? {
     val context = LocalContext.current
-    return produceState<CueSheet?>(null, songId) {
-        value = songId?.let { TrackAnalysis.cached(context.applicationContext, it) }?.let(CuePoints::sheet)
+    // in a DJ engine set the song is heard from its mix-in on: its parts are counted from there
+    val set by DjSets.playing.collectAsState()
+    return produceState<CueSheet?>(null, songId, set.takeIf { asHeard }) {
+        value = songId?.let { TrackAnalysis.cached(context.applicationContext, it) }?.let { if (asHeard) DjSets.asHeard(songId, it) else it }?.let(CuePoints::sheet)
     }.value
+}
+
+/** Where the playing song was entered and is left; nothing inside a DJ engine set, whose entries begin and end there. */
+@Composable
+internal fun rememberMixPoints(session: AutoDjSession.Active?, songId: String): Pair<Long?, Long?> {
+    val set by DjSets.playing.collectAsState()
+    return remember(session, songId, set) { if (DjSets.place(songId) != null) null to null else AutoDjSession.pointsFor(songId) }
 }
 
 /**
@@ -254,8 +264,8 @@ fun PlayerCueStrip(
     val id = songId ?: return
     val inMix = session?.next?.containsKey(id) == true
     if (!inMix && id !in cueSet) return
-    val sheet = rememberCueSheet(id) ?: return
-    val (mixIn, mixOut) = remember(session, id) { AutoDjSession.pointsFor(id) }
+    val sheet = rememberCueSheet(id, asHeard = true) ?: return
+    val (mixIn, mixOut) = rememberMixPoints(session, id)
     if (compact) {
         CueTimeline(sheet, modifier, height = 26.dp, positionMs = positionMs, mixInMs = mixIn, mixOutMs = mixOut, showTicks = false)
         return
@@ -283,7 +293,16 @@ fun PlayerCueStrip(
 object CueDisplay {
     private const val PREFS = "autodj_display"
     private const val KEY_ON_PLAYER = "cues_on_player"
+    private const val KEY_DOUBLE_DROPS = "true_double_drops"
     private var flow: MutableStateFlow<Boolean>? = null
+
+    /** Whether Auto DJ mixes with the DJ engine; kept, so Magic DJ starts the way it was last set. */
+    fun doubleDrops(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DOUBLE_DROPS, false)
+
+    fun setDoubleDrops(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DOUBLE_DROPS, on).apply()
+    }
 
     @Synchronized
     fun onPlayer(context: Context): StateFlow<Boolean> = flow ?: MutableStateFlow(

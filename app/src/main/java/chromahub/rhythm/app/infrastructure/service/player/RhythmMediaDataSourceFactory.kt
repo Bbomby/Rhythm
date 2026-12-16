@@ -98,6 +98,6 @@ object RhythmMediaDataSourceFactory {
                     chromahub.rhythm.app.infrastructure.audio.codec.DsdMedia3Extractor()
         }
         return DefaultMediaSourceFactory(context.applicationContext, extractorsFactory)
-            .setDataSourceFactory(createResolvingDataSourceFactory(context))
+            .setDataSourceFactory(chromahub.rhythm.app.djmix.DjSets.over(createResolvingDataSourceFactory(context)))
     }
 }

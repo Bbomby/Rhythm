@@ -12,6 +12,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import chromahub.rhythm.app.djmix.DjSet
+import chromahub.rhythm.app.djmix.DjSetPlanner
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -96,7 +98,7 @@ object AutoDj {
      * @param cuesOnly the songs were only given cue points: they are in their own order with no
      *   blends planned, for someone who wants to mix the set by hand.
      */
-    data class Result(val mix: AutoDjMix, val songs: List<Song>, val analysed: Int, val skipped: Int, val cuesOnly: Boolean = false)
+    data class Result(val mix: AutoDjMix, val songs: List<Song>, val analysed: Int, val skipped: Int, val cuesOnly: Boolean = false, val set: DjSet? = null, /** The DJ engine was asked for but could not make this mix. */ val engineMissed: Boolean = false)
 
     /** Songs analysed for the first time per run when picking from a large library. */
     private const val NEW_ANALYSIS_BUDGET = 60
@@ -128,6 +130,8 @@ object AutoDj {
     ): Result {
         val app = context.applicationContext
         val usable = (listOfNotNull(seed) + source).distinctBy { it.id }.filter { TrackAnalysis.canAnalyse(it) }
+            // the DJ engine reads files: songs that would have to be streamed are left out
+            .filter { cuesOnly || !options.trueDoubleDrops || TrackAnalysis.localUri(app, it) != null }
         val pick = if (cuesOnly) {
             cueSet(usable, options.targetMinutes)
         } else if (analyseAll) {
@@ -167,12 +171,49 @@ object AutoDj {
                 cuesOnly = true,
             )
         }
+        if (options.trueDoubleDrops) djSet(app, seedProfile, profiles, options, random, pick.size, onProgress)?.let { return it }
         val mix = AutoDjPlanner.generate(seedProfile, profiles.map { it.second }, options, random)
         return Result(
             mix = mix,
             songs = mix.order.mapNotNull { byId[it.songId] },
             analysed = profiles.size,
             skipped = pick.size - profiles.size,
+            engineMissed = options.trueDoubleDrops,
         )
+    }
+    /**
+     * The same mix, made ready for the DJ engine. A song the engine cannot read is taken out and the mix planned again
+     * without it. Null when that leaves too little; the mix is then played the usual way.
+     */
+    private suspend fun djSet(
+        app: Context,
+        seed: TrackProfile?,
+        profiles: List<Pair<Song, TrackProfile>>,
+        options: AutoDjOptions,
+        random: Random,
+        picked: Int,
+        onProgress: (Progress) -> Unit,
+    ): Result? {
+        val byId = profiles.associate { (s, p) -> p.songId to s }
+        val grids = HashMap<String, SongGrid>()
+        val unreadable = HashSet<String>()
+        val gate = Semaphore(PARALLEL)
+        repeat(4) {
+            val mix = AutoDjPlanner.generate(seed?.takeIf { it.songId !in unreadable }, profiles.map { it.second }.filter { it.songId !in unreadable }, options, random)
+            if (mix.order.size < 2) return null
+            val missing = mix.order.filter { it.songId !in grids }
+            val done = AtomicInteger(0)
+            onProgress(Progress(0, missing.size))
+            coroutineScope {
+                missing.map { p -> async { gate.withPermit { (p.songId to SongGrids.gridFor(app, byId.getValue(p.songId))).also { onProgress(Progress(done.incrementAndGet(), missing.size)) } } } }.awaitAll()
+            }.forEach { (id, g) -> if (g != null) grids[id] = g else unreadable += id }
+            if (mix.order.all { it.songId in grids }) {
+                val songs = mix.order.map { byId.getValue(it.songId) }
+                val plan = DjSetPlanner.plan(mix, mix.order.map { grids.getValue(it.songId) })
+                val files = songs.map { TrackAnalysis.localUri(app, it) ?: return null }
+                return Result(mix, songs, analysed = profiles.size - unreadable.size, skipped = picked - profiles.size + unreadable.size, set = DjSet(plan, songs, files))
+            }
+        }
+        return null
     }
 }

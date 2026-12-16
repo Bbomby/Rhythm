@@ -61,7 +61,7 @@ object TrackAnalysis {
      * The song as a file on this device: a local library song, or a streaming song that has
      * been downloaded (its library entry still carries the server URL). Null when it must be fetched.
      */
-    private fun localUri(context: Context, song: Song): Uri? {
+    internal fun localUri(context: Context, song: Song): Uri? {
         if (isLocal(song.uri)) {
             return if (song.uri.scheme == null) Uri.fromFile(File(song.uri.path!!)) else song.uri
         }

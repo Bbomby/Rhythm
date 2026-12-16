@@ -56,6 +56,8 @@ data class AutoDjOptions(
     val fxInclude: Set<BlendFx> = emptySet(),
     /** With [blendFx] on Auto: effects never to use. */
     val fxExclude: Set<BlendFx> = emptySet(),
+    /** Mix with the DJ engine: only songs on this device, with both drops at once where two songs allow it. */
+    val trueDoubleDrops: Boolean = false,
 )
 
 /** What the user set on one option: left alone, asked for, or ruled out. */

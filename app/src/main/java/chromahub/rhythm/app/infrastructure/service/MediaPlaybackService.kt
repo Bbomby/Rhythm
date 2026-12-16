@@ -2590,6 +2590,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (!appSettings.crossfade.value || !appSettings.crossfadeOnSkip.value) {
                 return false
             }
+            // one mixer makes the sound of a whole DJ set; it cannot be in two places for a crossfade
+            if (chromahub.rhythm.app.djmix.DjSets.owns(rhythmPlayerEngine.masterPlayer.currentMediaItem)) return false
             if (isCrossfadeBlockedByRouting()) {
                 Log.d(TAG, "Crossfade skip blocked by Bit-Perfect routing or enforced audio offload")
                 return false
@@ -3400,7 +3402,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         if (transitionMediaId != null && ::rhythmPlayerEngine.isInitialized) {
             val cachedTags = ReplayGainCache.get(transitionMediaId)
-            if (cachedTags != null) {
+            if (chromahub.rhythm.app.djmix.DjSets.owns(mediaItem)) {
+                // a set is levelled by its mixer; a step in volume would fall in the middle of a transition
+                rhythmPlayerEngine.getActiveReplayGainProcessor()?.setTags(null)
+            } else if (cachedTags != null) {
                 rhythmPlayerEngine.getActiveReplayGainProcessor()?.setTags(cachedTags)
             }
         }

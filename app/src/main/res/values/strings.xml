@@ -3536,6 +3536,11 @@
     <string name="autodj_arc_never_stop">Never stop</string>
     <string name="autodj_blend">Longest blend</string>
     <string name="autodj_bars">%1$d bars</string>
+    <string name="autodj_double_drops">True double drops (DJ engine)</string>
+    <string name="autodj_double_drops_desc">Both drops play together where two songs fit. Uses songs stored on this device</string>
+    <string name="autodj_blend_double_drop">Double drop · %1$d bars together</string>
+    <string name="autodj_engine_missed">The DJ engine could not read enough of these songs, so this mix uses the normal blends.</string>
+    <string name="autodj_blend_cut">Echo out, then a fresh start</string>
     <string name="autodj_harmonic">Mix in key</string>
     <string name="autodj_cues_on_player">Song parts on the player</string>
     <string name="autodj_cues_on_player_desc">Show intro, build, drop and cue points on the player while a mix or set plays</string>

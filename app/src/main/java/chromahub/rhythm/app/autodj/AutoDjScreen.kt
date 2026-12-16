@@ -31,6 +31,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
+import chromahub.rhythm.app.djmix.DjSets
+import chromahub.rhythm.app.djmix.SetBlend
 import chromahub.rhythm.app.shared.data.model.BlendFx
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -103,6 +105,7 @@ fun AutoDjScreen(
     var fxPicks by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var harmonic by rememberSaveable { mutableStateOf(true) }
     var fromCurrent by rememberSaveable { mutableStateOf(false) }
+    var doubleDrops by rememberSaveable { mutableStateOf(CueDisplay.doubleDrops(context)) }
 
     // the run belongs to the app, not to this screen: it survives rotation and leaving the screen
     val run by AutoDjRun.state.collectAsState()
@@ -160,6 +163,7 @@ fun AutoDjScreen(
                 blendFx = BlendFxChoice.AUTO,
                 fxInclude = BlendFx.entries.filterTo(HashSet()) { pickOf(fxPicks, it.name) == Pick.INCLUDE },
                 fxExclude = BlendFx.entries.filterTo(HashSet()) { pickOf(fxPicks, it.name) == Pick.EXCLUDE },
+                trueDoubleDrops = doubleDrops,
             ),
             // a playlist is analysed in full; the library is sampled so the first run stays short
             analyseAll = sourcePlaylist != null,
@@ -167,13 +171,18 @@ fun AutoDjScreen(
             cuesOnly = cuesOnly,
         )
     }
+    /** Makes [r] the mix being played and returns what goes into the queue. */
+    fun start(r: AutoDj.Result): List<Song> {
+        // a cue-point set is played as it is, with no planned blends
+        if (r.cuesOnly) AutoDjSession.startCueSet(r.songs) else AutoDjSession.start(r.mix, r.songs)
+        return r.set?.let { DjSets.load(context, it) } ?: r.songs
+    }
     LaunchedEffect(result, progress) {
         val r = result
         if (playWhenBuilt && progress == null && r != null) {
             playWhenBuilt = false
             if (!r.cuesOnly && r.songs.size >= 2) {
-                AutoDjSession.start(r.mix, r.songs)
-                onPlayMixHere(r.songs)
+                onPlayMixHere(start(r))
             }
         }
     }
@@ -283,6 +292,10 @@ fun AutoDjScreen(
                 )
             }
             item {
+                SwitchRow(stringResource(R.string.autodj_double_drops), stringResource(R.string.autodj_double_drops_desc), doubleDrops) {
+                    doubleDrops = it
+                    CueDisplay.setDoubleDrops(context, it)
+                }
                 SwitchRow(stringResource(R.string.autodj_harmonic), stringResource(R.string.autodj_harmonic_desc), harmonic) { harmonic = it }
                 val cuesOnPlayer by remember { CueDisplay.onPlayer(context) }.collectAsState()
                 SwitchRow(stringResource(R.string.autodj_cues_on_player), stringResource(R.string.autodj_cues_on_player_desc), cuesOnPlayer) {
@@ -352,10 +365,17 @@ fun AutoDjScreen(
                     item {
                         Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                if (r.cuesOnly) stringResource(R.string.autodj_cues_summary, r.songs.size, sourceName) else stringResource(R.string.autodj_summary, r.songs.size, (r.mix.durationMs / 60_000f).roundToInt(), sourceName),
+                                if (r.cuesOnly) stringResource(R.string.autodj_cues_summary, r.songs.size, sourceName) else stringResource(R.string.autodj_summary, r.songs.size, (r.set?.minutes ?: (r.mix.durationMs / 60_000f)).roundToInt(), sourceName),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            if (r.engineMissed) {
+                                Text(
+                                    stringResource(R.string.autodj_engine_missed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             // which energy shape was drawn, when there was more than one to draw from
                             r.mix.arc?.takeIf { !r.cuesOnly }?.let { arc ->
                                 Text(
@@ -373,9 +393,7 @@ fun AutoDjScreen(
                             }
                             RhythmDetailActionButtonFullWidth(
                                 onClick = {
-                                    // a cue-point set is played as it is, with no planned blends
-                                    if (r.cuesOnly) AutoDjSession.startCueSet(r.songs) else AutoDjSession.start(r.mix, r.songs)
-                                    onPlayMixHere(r.songs)
+                                    onPlayMixHere(start(r))
                                 },
                                 icon = MaterialSymbolIcon("play_arrow", filled = true),
                                 text = stringResource(if (r.cuesOnly) R.string.autodj_play_set else R.string.autodj_play),
@@ -403,6 +421,8 @@ fun AutoDjScreen(
                             energy = r.mix.energy[i],
                             blend = r.mix.blends.getOrNull(i),
                             mixInMs = r.mix.blends.getOrNull(i - 1)?.startPositionMs,
+                            setIn = r.set?.plan?.blends?.getOrNull(i - 1),
+                            setOut = r.set?.plan?.blends?.getOrNull(i),
                         )
                     }
                 }
@@ -482,9 +502,9 @@ private fun NowPlayingCues(musicViewModel: MusicViewModel) {
     val song by musicViewModel.currentSong.collectAsState()
     val position by musicViewModel.currentPositionMs.collectAsState()
     val s = song ?: return
-    val sheet = rememberCueSheet(s.id) ?: return
+    val sheet = rememberCueSheet(s.id, asHeard = true) ?: return
     val session by AutoDjSession.active.collectAsState()
-    val (mixIn, mixOut) = remember(session, s.id) { AutoDjSession.pointsFor(s.id) }
+    val (mixIn, mixOut) = rememberMixPoints(session, s.id)
     Column(
         Modifier
             .fillMaxWidth()
@@ -581,7 +601,7 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
 
 /** One song of the mix, with the blend that leads into the next one underneath. */
 @Composable
-private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float, blend: MixPlan?, mixInMs: Long? = null) {
+private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float, blend: MixPlan?, mixInMs: Long? = null, setIn: SetBlend? = null, setOut: SetBlend? = null) {
     val sheet = rememberCueSheet(song.id)
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -613,8 +633,8 @@ private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float,
                         sheet,
                         modifier = Modifier.padding(top = 6.dp),
                         height = 30.dp,
-                        mixInMs = mixInMs,
-                        mixOutMs = blend?.transitionPointMs,
+                        mixInMs = setIn?.inMs ?: mixInMs,
+                        mixOutMs = setOut?.outMs ?: blend?.transitionPointMs,
                         showTicks = false,
                     )
                 }
@@ -672,18 +692,24 @@ private fun MixRow(index: Int, song: Song, profile: TrackProfile, energy: Float,
                 )
                 Spacer(Modifier.width(6.dp))
                 val pct = (blend.tempoRatio - 1f) * 100f
-                val base = if (kotlin.math.abs(pct) < 0.05f) {
+                val base = if (setOut?.doubleDrop == true) {
+                    stringResource(R.string.autodj_blend_double_drop, setOut.bars)
+                } else if (setOut?.matched == false) {
+                    stringResource(R.string.autodj_blend_cut)
+                } else if (setOut != null) {
+                    stringResource(R.string.autodj_blend_plain, setOut.bars)
+                } else if (kotlin.math.abs(pct) < 0.05f) {
                     stringResource(R.string.autodj_blend_plain, blend.bars)
                 } else {
                     stringResource(R.string.autodj_blend_tempo, blend.bars, "%+.1f".format(pct))
-                } + when (blend.fx) {
+                } + when (blend.fx.takeIf { setOut == null || (setOut.matched && !setOut.doubleDrop) }) {
                     chromahub.rhythm.app.shared.data.model.BlendFx.ECHO -> stringResource(R.string.autodj_blend_echo)
                     chromahub.rhythm.app.shared.data.model.BlendFx.REVERB -> stringResource(R.string.autodj_blend_reverb)
                     chromahub.rhythm.app.shared.data.model.BlendFx.LOW_SWAP -> stringResource(R.string.autodj_blend_low_swap)
                     chromahub.rhythm.app.shared.data.model.BlendFx.BAND_SWAP -> stringResource(R.string.autodj_blend_band_swap)
                     chromahub.rhythm.app.shared.data.model.BlendFx.FILTER_OUT -> stringResource(R.string.autodj_blend_filter_out)
                     else -> ""
-                } + if (blend.mashup) stringResource(R.string.autodj_blend_mashup) else ""
+                } + if (blend.mashup && setOut?.doubleDrop != true) stringResource(R.string.autodj_blend_mashup) else ""
                 val pair = blend.pairing?.let { p ->
                     val here = stringResource(R.string.autodj_pair_this)
                     val next = stringResource(R.string.autodj_pair_next)

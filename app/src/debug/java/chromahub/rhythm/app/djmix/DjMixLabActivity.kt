@@ -79,7 +79,7 @@ class DjMixLabActivity : ComponentActivity() {
                 OutlinedButton(enabled = on || s.phase == Phase.PREPARING, onClick = { DjMixLabService.live?.stopMix() }) { Text("Stop") }
             }
             Text("Speed, pitch stays the same", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (v in listOf(1f, 0.95f, 0.9f, 0.87f, 0.85f)) FilterChip(selected = s.speed == v, onClick = { DjMixLabService.wantSpeed(v) }, label = { Text("%.2f".format(v)) })
             }
             if (s.labels.isNotEmpty()) Text("Transitions: tap to start 12 seconds before", style = MaterialTheme.typography.titleMedium)

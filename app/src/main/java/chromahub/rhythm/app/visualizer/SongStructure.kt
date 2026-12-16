@@ -13,6 +13,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import chromahub.rhythm.app.djmix.DjSet
+import chromahub.rhythm.app.djmix.DjSets
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -178,6 +180,7 @@ object SongStructure {
     @Volatile var songId: String? = null
         private set
     private var songDurationS = 0f
+    private var inSet: DjSet? = null
     private var offsetUs: Long? = null
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "visualizer/analysis").apply { mkdirs() }
@@ -203,9 +206,10 @@ object SongStructure {
                 VisualizerAudioTap.release()
             }
         }
-        LaunchedEffect(song?.id) {
+        val set by DjSets.playing.collectAsState()
+        LaunchedEffect(song?.id, set) {
             val s = song ?: return@LaunchedEffect
-            switchTo(context, s.id, s.duration / 1000f)
+            switchTo(context, s.id, s.duration / 1000f, set)
         }
         LaunchedEffect(song?.id, playing) {
             val buf = FloatArray(4 * 64)
@@ -245,9 +249,10 @@ object SongStructure {
         }
     }
 
-    private suspend fun switchTo(ctx: Context, id: String, durationS: Float) {
+    private suspend fun switchTo(ctx: Context, id: String, durationS: Float, set: DjSet? = null) {
         val prev = songId
-        if (prev == id) return
+        if (prev == id && inSet === set) return
+        inSet = set
         // finish the previous song if it was mostly heard but not yet saved
         if (prev != null && _map.value == null && songDurationS > 20f &&
             NativeVisualizer.nativeAnalysisCoverage(songDurationS) > 0.8f
@@ -255,9 +260,10 @@ object SongStructure {
             saveCurrent(ctx, prev)
         }
         songId = id
-        songDurationS = durationS
+        // a song in a DJ set is heard from its middle on and on top of others: never learn from that
+        songDurationS = if (DjSets.place(id) != null) 0f else durationS
         offsetUs = null
-        _map.value = withContext(Dispatchers.IO) { file(ctx, id).takeIf { it.exists() }?.readText()?.let(SongMap::parse) }
+        _map.value = withContext(Dispatchers.IO) { file(ctx, id).takeIf { it.exists() }?.readText()?.let(SongMap::parse)?.let { DjSets.asHeard(id, it) } }
         Log.i(TAG, "song $id: map ${if (_map.value != null) "cached (${_map.value?.sections?.size} sections)" else "not analysed yet"}")
     }
 
