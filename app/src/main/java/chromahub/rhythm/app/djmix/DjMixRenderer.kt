@@ -149,6 +149,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
     }
 
     private fun read(p: Double, c: Int): Double {
+        if (silent) return 0.0
         val base = floor(p)
         val f = p - base
         val i = base.toLong()
@@ -164,6 +165,28 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
         val c3 = 0.5 * (e - a) + 1.5 * (b - d)
         return ((c3 * f + c2) * f + c1) * f + b
     }
+
+    /** Keeps the transport in step over one block without making sound: where the song is, loops and jumps included. */
+    fun passBlock(t: Long) {
+        if (!started) {
+            if (t + BLOCK <= firstAt) return
+            started = true
+        }
+        val rate = lanes[DeckParam.RATE.ordinal]
+        val quiet = ev >= spec.events.size || spec.events[ev].at >= t + BLOCK
+        if (rate == null && quiet && !looping && fade >= DECLICK) {
+            if (on) pos += BLOCK
+            return
+        }
+        if (rate != null) {
+            from[DeckParam.RATE.ordinal] = rate.at(t)
+            to[DeckParam.RATE.ordinal] = rate.at(t + BLOCK)
+        }
+        silent = true
+        transport(t)
+        silent = false
+    }
+    private var silent = false
 
     private fun transport(t: Long) {
         val r0 = from[DeckParam.RATE.ordinal]
@@ -402,6 +425,7 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
     private var t = 0L
     private var inBlock = DeckProcessor.BLOCK
     private var skip = limiter?.latency ?: 0
+    private val warmUp = plan.sampleRate * 2L + (voices.maxOfOrNull { it.deck.tailFrames } ?: 0L)
 
     var position = 0L
         private set
@@ -426,10 +450,25 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
     }
 
     /**
-     * Moves to output frame [to] with every deck, effect and the limiter in the state it would have had.
-     * Costs the render time of what is skipped, which the render-ahead thread pays, not the listener's audio.
+     * Moves a fresh renderer to output frame [to], sounding as if it had played from the start.
+     * Song positions, loops and jumps are followed exactly all the way, which is cheap. Only the last stretch,
+     * as long as the longest effect tail plus two seconds for the limiter, is really rendered.
      */
     fun skipTo(to: Long, stop: () -> Boolean = { false }) {
+        val start = (to - warmUp) / DeckProcessor.BLOCK * DeckProcessor.BLOCK
+        if (position == 0L && t == 0L && start > 0) {
+            for (v in voices) {
+                var b = 0L
+                val end = minOf(start, v.endAt)
+                while (b < end) {
+                    if (b and 0xFFFFF == 0L && stop()) return
+                    v.deck.passBlock(b)
+                    b += DeckProcessor.BLOCK
+                }
+            }
+            t = start
+            position = start
+        }
         val bin = FloatArray(1024)
         while (position < to && !stop()) if (render(bin, minOf(512L, to - position).toInt()) < 0) break
     }

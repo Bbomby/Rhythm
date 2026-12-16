@@ -107,7 +107,6 @@ class DjMixPlayer(
                 LockSupport.unpark(outputThread)
                 while (running && flushRequest) LockSupport.parkNanos(500_000)
                 if (!running) return
-                // filters, echoes and loops depend on what came before, so a seek renders forward from the start
                 renderer = DjMixRenderer(plan, sources)
                 renderer.skipTo(to) { !running || wanted.get() >= 0 }
                 if (!running) return

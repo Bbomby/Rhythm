@@ -81,4 +81,34 @@ class DjMixRendererTest {
         refused(good.replace("\"param\": \"low\"", "\"param\": \"wobble\""))
         refused(good.replace("\"stretch\": 1.0", "\"stretch\": 3.0"))
     }
+
+    /** A far seek must sound like having played there: loops, jumps, speed changes, filters, echo, reverb and limiter. */
+    @Test fun skippingAheadSoundsLikePlayingThere() {
+        val rate = 44_100
+        val song = FloatPcmSource(FloatArray(rate * 2 * 60) { (0.5 * kotlin.math.sin((it / 2) * 0.021) + 0.4 * kotlin.math.sin((it / 2) * 0.0071 * (1 + (it / 60_000) % 7))).toFloat() })
+        fun lane(p: DeckParam, vararg v: Pair<Double, Double>) = p to Lane(p, v.map { Lane.Point((it.first * rate).toLong(), it.second) })
+        val one = DjPlan.DeckSpec(
+            "A", "a", echoSamples = 12_000, reverbSeconds = 1.5,
+            events = listOf(
+                DjPlan.DeckEvent(0, DjPlan.Op.PLAY, 1_000.25), DjPlan.DeckEvent(rate * 7L + 5, DjPlan.Op.LOOP, rate * 6.0, 9_000.5, 11),
+                DjPlan.DeckEvent(rate * 15L + 3, DjPlan.Op.JUMP, rate * 30.0), DjPlan.DeckEvent(rate * 34L, DjPlan.Op.STOP),
+            ),
+            lanes = mapOf(lane(DeckParam.GAIN, 0.0 to 0.9), lane(DeckParam.RATE, 0.0 to 1.0, 10.0 to 1.0, 12.0 to 0.8, 20.0 to 1.1), lane(DeckParam.LOW, 5.0 to 1.0, 25.0 to 0.2), lane(DeckParam.ECHO_SEND, 0.0 to 0.6), lane(DeckParam.REVERB_SEND, 0.0 to 0.4)),
+        )
+        val two = DjPlan.DeckSpec("B", "b", events = listOf(DjPlan.DeckEvent(rate * 20L + 17, DjPlan.Op.PLAY, 500.0)), lanes = mapOf(lane(DeckParam.GAIN, 20.0 to 0.0, 24.0 to 1.0), lane(DeckParam.HPF, 20.0 to 400.0, 30.0 to 20.0)))
+        val plan = DjPlan(rate, rate * 45L, listOf(one, two))
+        val whole = FloatArray((plan.length * 2).toInt())
+        DjMixRenderer(plan) { song }.render(whole, plan.length.toInt())
+        for (at in listOf(5L, rate * 3L, rate * 12L + 333, rate * 22L + 1, rate * 33L, rate * 35L + 9, rate * 44L)) {
+            val r = DjMixRenderer(plan) { song }
+            r.skipTo(at)
+            assertEquals(at, r.position)
+            val n = minOf(rate.toLong() / 2, plan.length - at).toInt()
+            val part = FloatArray(n * 2)
+            assertEquals(n, r.render(part, n))
+            var worst = 0f
+            for (i in part.indices) worst = maxOf(worst, kotlin.math.abs(part[i] - whole[(at * 2).toInt() + i]))
+            assertTrue("at $at differs by $worst", worst < 1e-4f)
+        }
+    }
 }

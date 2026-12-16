@@ -57,6 +57,8 @@ object DjMixBench {
             val t = time { while (true) { val s = System.nanoTime(); if (r.render(out, 512) < 0) break; if (n++ > 200) worst = maxOf(worst, System.nanoTime() - s) } }
             println("$name: %.1f times faster than real time, slowest 10.7 ms block took %.2f ms".format(50 / t, worst / 1e6))
         }
+        val far = DjPlan(RATE, RATE * 3600L, List(3) { DjPlan.DeckSpec("$it", "$it", echoSamples = 15_000, events = events, lanes = heavy) })
+        println("seek to 59:00 with 3 decks running from the start: %.2f s".format(time { DjMixRenderer(far) { files[it.id.toInt()] }.skipTo(RATE * 3540L) }))
         // sustained load: does it slow down as the phone warms up?
         val plan = DjPlan(RATE, RATE * 3600L, List(3) { DjPlan.DeckSpec("$it", "$it", echoSamples = 15_000, events = events, lanes = heavy) })
         val r = DjMixRenderer(plan) { files[it.id.toInt()] }
