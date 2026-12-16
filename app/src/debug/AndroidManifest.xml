@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: a second icon that plays a prepared DJ mix through the mixing engine. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="chromahub.rhythm.app.djmix.DjMixLabActivity"
+            android:exported="true"
+            android:label="DJ Mix Test"
+            android:launchMode="singleTask"
+            android:taskAffinity="chromahub.rhythm.app.djmixlab"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name="chromahub.rhythm.app.djmix.DjMixLabService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>
