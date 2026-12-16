@@ -33,21 +33,23 @@ interface PcmStream {
 }
 
 /**
- * A deck's audio as a file of 16-bit stereo at the plan's rate and the deck's speed, memory-mapped.
+ * A deck's audio as a file of 24-bit stereo at the plan's rate and the deck's speed, memory-mapped.
  * Loops, jumps and backspins need random access to a song that may be an hour long; the file gives
  * that without holding the song in the heap. Prepared before the song is needed, deleted afterwards.
  */
 class SpooledPcm private constructor(private val file: File, private val map: Array<MappedByteBuffer>, override val frames: Long) : PcmSource, Closeable {
     override fun sample(frame: Long, channel: Int): Double {
-        val at = frame * 4 + channel * 2
-        return map[(at shr WINDOW_BITS).toInt()].getShort((at and WINDOW_MASK).toInt()) / 32768.0
+        val m = map[(frame shr WINDOW_BITS).toInt()]
+        val at = (frame and WINDOW_MASK).toInt() * FRAME + channel * 3
+        return ((m.getShort(at + 1).toInt() shl 8) or (m.get(at).toInt() and 255)) / 8388608.0
     }
 
     /** The mapping itself is released by the garbage collector; the file only has to lose its name. */
     override fun close() { file.delete() }
 
     companion object {
-        private const val WINDOW_BITS = 28
+        private const val FRAME = 6
+        private const val WINDOW_BITS = 25 // frames in one mapping
         private const val WINDOW_MASK = (1L shl WINDOW_BITS) - 1
 
         /**
@@ -61,10 +63,11 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
                 RandomAccessFile(file, "rw").use { f ->
                     f.setLength(0)
                     val ch = f.channel
-                    val bytes = ByteBuffer.allocateDirect(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
+                    val bytes = ByteBuffer.allocateDirect(FRAME * 10_000).order(ByteOrder.LITTLE_ENDIAN)
                     var frames = 0L
                     val sink = FrameSink { l, r ->
-                        bytes.putShort(toShort(l)).putShort(toShort(r))
+                        put24(bytes, l)
+                        put24(bytes, r)
                         frames++
                         if (!bytes.hasRemaining()) { bytes.flip(); while (bytes.hasRemaining()) ch.write(bytes); bytes.clear() }
                     }
@@ -88,10 +91,11 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
                     bytes.flip()
                     while (bytes.hasRemaining()) ch.write(bytes)
                     if (frames == 0L) return null
-                    val size = frames * 4
-                    val maps = Array(((size - 1) shr WINDOW_BITS).toInt() + 1) { k ->
-                        val from = k.toLong() shl WINDOW_BITS
-                        ch.map(FileChannel.MapMode.READ_ONLY, from, min(size - from, 1L shl WINDOW_BITS)).apply { order(ByteOrder.LITTLE_ENDIAN) }
+                    val size = frames * FRAME
+                    val window = FRAME.toLong() shl WINDOW_BITS
+                    val maps = Array(((size - 1) / window).toInt() + 1) { k ->
+                        val from = k * window
+                        ch.map(FileChannel.MapMode.READ_ONLY, from, min(size - from, window)).apply { order(ByteOrder.LITTLE_ENDIAN) }
                     }
                     done = true
                     return SpooledPcm(file, maps, frames)
@@ -101,7 +105,11 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
             }
         }
 
-        private fun toShort(x: Float): Short = Math.round(x.coerceIn(-1f, 1f) * 32767f).toShort()
+        /** 24-bit songs at their own rate and speed come out as they went in, bit for bit. */
+        private fun put24(b: ByteBuffer, x: Float) {
+            val v = Math.round(x.toDouble() * 8388608.0).coerceIn(-8388608L, 8388607L).toInt()
+            b.putShort(v.toShort()).put((v shr 16).toByte())
+        }
     }
 }
 

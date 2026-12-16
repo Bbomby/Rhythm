@@ -12,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.PlaybackParams
 import android.net.Uri
 import java.io.Closeable
 import java.io.IOException
@@ -32,7 +33,9 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
     private var inputDone = false
     private var ended = false
     private var settled = false
-    private var encoding = AudioFormat.ENCODING_PCM_16BIT
+    /** How the decoder hands the samples over, an [AudioFormat] encoding. */
+    var encoding = AudioFormat.ENCODING_PCM_16BIT
+        private set
     private var index = -1
     private var buffer: ByteBuffer? = null
     private val trim: GaplessTrim
@@ -56,6 +59,8 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
             val padding = int(format, MediaFormat.KEY_ENCODER_PADDING)
             format.setInteger(MediaFormat.KEY_ENCODER_DELAY, 0)
             format.setInteger(MediaFormat.KEY_ENCODER_PADDING, 0)
+            // Without this Android cuts 24-bit songs down to 16. A decoder that cannot do it says so in its output format.
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
             made = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = made
             codec.configure(format, null, null, 0)
@@ -201,6 +206,14 @@ class AudioTrackSink(rate: Int, sessionId: Int = 0) : PcmSink {
     private var head = 0L
     private var silence = 0L
     private val zeros = FloatArray(2048)
+
+    /**
+     * Listening speed of the whole mix, with [pitch] as asked for. Done by Android inside the AudioTrack, exactly as Rhythm
+     * does it for normal playback, so a slowed mix sounds like a slowed song. Positions stay in frames of the mix.
+     */
+    fun setSpeed(speed: Float, pitch: Float = 1f) = synchronized(lock) {
+        track.playbackParams = PlaybackParams().allowDefaults().setSpeed(speed).setPitch(pitch).setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+    }
 
     /** Times the device itself ran dry, as Android counts them. */
     val deviceUnderruns: Int get() = synchronized(lock) { track.underrunCount }

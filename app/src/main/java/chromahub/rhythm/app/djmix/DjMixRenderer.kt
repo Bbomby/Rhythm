@@ -36,10 +36,14 @@ class FloatPcmSource(private val interleaved: FloatArray) : PcmSource {
 class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val src: PcmSource) {
     companion object {
         const val BLOCK = 32
-        const val DECLICK = 128
+        /** Frames of crossfade at a jump, loop seam, start or stop: 2.9 ms at any sample rate. */
+        fun declick(rate: Int): Int = max(1, Math.rint(128.0 * rate / 44100).toInt())
+        /** What a one-pole filter keeps per frame, for the same sound at any rate; [keep] is its value at 44.1 kHz. */
+        private fun perFrame(keep: Double, rate: Int) = keep.pow(44100.0 / rate)
         private const val LOW_HZ = 200.0
         private const val HIGH_HZ = 2_500.0
         private const val ECHO_DAMP = 0.55
+        private const val REVERB_DAMP = 0.2
         private val COMB = intArrayOf(1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617)
         private val ALLPASS = intArrayOf(556, 441, 341, 225)
         private const val STEREO_SPREAD = 23
@@ -62,7 +66,8 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
     private var pos = 0.0
     private var ghostOn = false
     private var ghost = 0.0
-    private var fade = DECLICK
+    private val declick = declick(fs)
+    private var fade = declick
     private var looping = false
     private var loopStart = 0.0
     private var loopLen = 0.0
@@ -87,6 +92,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
     private val echo = if (useEcho) DoubleArray(max(1, spec.echoSamples) * 2) else DoubleArray(0)
     private var echoPos = 0
     private val echoLp = DoubleArray(2)
+    private val echoDamp = 1 - perFrame(1 - ECHO_DAMP, fs)
 
     // reverb
     private val useReverb = has(DeckParam.REVERB_SEND)
@@ -95,6 +101,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
     private val combGain = DoubleArray(8) { 10.0.pow(-3.0 * combLen[0][it] / (fs * spec.reverbSeconds)) }
     private val comb = Array(2) { c -> Array(8) { DoubleArray(if (useReverb) combLen[c][it] else 0) } }
     private val combPos = Array(2) { IntArray(8) }
+    private val combKeep = perFrame(REVERB_DAMP, fs)
     private val combLp = Array(2) { DoubleArray(8) }
     private val all = Array(2) { c -> Array(4) { DoubleArray(if (useReverb) allLen[c][it] else 0) } }
     private val allPos = Array(2) { IntArray(4) }
@@ -175,7 +182,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
         }
         val rate = lanes[DeckParam.RATE.ordinal]
         val quiet = ev >= spec.events.size || spec.events[ev].at >= t + BLOCK
-        if (rate == null && quiet && !looping && fade >= DECLICK) {
+        if (rate == null && quiet && !looping && fade >= declick) {
             if (on) pos += BLOCK
             return
         }
@@ -206,8 +213,8 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
                     looping = false
                 }
             }
-            if (fade < DECLICK) {
-                val w = (fade + 1).toDouble() / DECLICK
+            if (fade < declick) {
+                val w = (fade + 1).toDouble() / declick
                 for (c in 0..1) {
                     var v = if (on) read(pos, c) * w else 0.0
                     if (ghostOn) v += read(ghost, c) * (1 - w)
@@ -215,7 +222,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
                 }
                 ghost += r
                 fade++
-                if (fade >= DECLICK) ghostOn = false
+                if (fade >= declick) ghostOn = false
             } else if (on) {
                 x[2 * i] = read(pos, 0)
                 x[2 * i + 1] = read(pos, 1)
@@ -322,7 +329,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
             val dry = from[d] + (to[d] - from[d]) * f
             for (c in 0..1) {
                 val tap = echo[echoPos + c]
-                echoLp[c] += ECHO_DAMP * (tap - echoLp[c])
+                echoLp[c] += echoDamp * (tap - echoLp[c])
                 echo[echoPos + c] = x[2 * i + c] * send + echoLp[c] * spec.echoFeedback
                 x[2 * i + c] = x[2 * i + c] * dry + tap
             }
@@ -343,7 +350,7 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
                     var q = combPos[c][k]
                     val tap = buf[q]
                     o += tap
-                    combLp[c][k] = tap * 0.8 + combLp[c][k] * 0.2
+                    combLp[c][k] = tap * (1 - combKeep) + combLp[c][k] * combKeep
                     buf[q] = input + combLp[c][k] * combGain[k]
                     q++
                     combPos[c][k] = if (q == buf.size) 0 else q
@@ -418,7 +425,7 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
         // a deck is done once its last stop has faded and its effects have rung out
         val deck = DeckProcessor(plan, d, sources(d))
         val stop = d.events.lastOrNull()?.takeIf { it.op == DjPlan.Op.STOP }?.at
-        Voice(deck, if (stop == null) Long.MAX_VALUE else stop + DeckProcessor.DECLICK + DeckProcessor.BLOCK + deck.tailFrames)
+        Voice(deck, if (stop == null) Long.MAX_VALUE else stop + DeckProcessor.declick(plan.sampleRate) + DeckProcessor.BLOCK + deck.tailFrames)
     }
     private val limiter = if (plan.master.limiter) MasterLimiter(plan.master) else null
     private val mix = DoubleArray(DeckProcessor.BLOCK * 2)

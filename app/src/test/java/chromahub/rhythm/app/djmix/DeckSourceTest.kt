@@ -163,4 +163,24 @@ class DeckSourceTest {
         }
         assertEquals(List(529) { 0f } + List(1000) { 1f }, got)
     }
+
+    /** A 24-bit 96 kHz song that needs no tempo change must reach the mixer untouched. */
+    @Test fun hiResSongsStayBitExact() {
+        val random = java.util.Random(7)
+        val edge = intArrayOf(8388607, -8388608, 0, 1, -1, 255, 256, -256, 65535, -65536)
+        val song = IntArray(60_000) { if (it < edge.size) edge[it] else random.nextInt(1 shl 24) - (1 shl 23) }
+        val p = prepare(object : PcmStream {
+            override val sampleRate = 96_000
+            override val channels = 2
+            private var at = 0
+            override fun read(out: FloatArray): Int {
+                val n = minOf(out.size, song.size - at) / 2
+                if (n == 0) return -1
+                for (i in 0 until n * 2) out[i] = song[at++] / 8388608f
+                return n
+            }
+        }, 96_000)
+        assertEquals(30_000L, p.frames)
+        for (i in song.indices) assertEquals(song[i] / 8388608.0, p.sample(i / 2L, i % 2), 0.0)
+    }
 }

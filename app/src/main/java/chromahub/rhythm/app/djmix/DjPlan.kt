@@ -113,7 +113,7 @@ class DjPlan(
             require(d.events.firstOrNull()?.op == Op.PLAY) { "${d.id}: does not start with a play event" }
             for (e in d.events) {
                 require(e.at >= 0 && e.src >= 0.0) { "${d.id}: negative position" }
-                if (e.op == Op.LOOP) require(e.length >= DeckProcessor.DECLICK) { "${d.id}: loop of ${e.length} frames" }
+                if (e.op == Op.LOOP) require(e.length >= DeckProcessor.declick(sampleRate)) { "${d.id}: loop of ${e.length} frames" }
             }
         }
         for (d in decks) {
