@@ -6,6 +6,7 @@
 package chromahub.rhythm.app.djmix
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -17,21 +18,25 @@ class DjMixPlayerTest {
     private val rate = 44_100
 
     /** Takes audio at [speed] times real time and remembers it. */
-    private class FakeSink(private val rate: Int, private val speed: Double) : PcmSink {
+    private open class FakeSink(private val rate: Int, private val speed: Double, private val startAt: Int = 0) : PcmSink {
+        private var begun = false
+        private var filled = 0L
         val heardAudio = ArrayList<Float>()
         private var started = 0L
         private var playing = false
         private var played = 0.0
         private var buffered = 0L
-        @Synchronized private fun tick() { val t = System.nanoTime(); if (playing) played = minOf(buffered.toDouble(), played + (t - started) * 1e-9 * rate * speed); started = t }
+        @Synchronized private fun tick() { val t = System.nanoTime(); if (buffered + filled >= startAt) { if (!begun) started = t; begun = true }; if (playing && begun) played = minOf(buffered.toDouble(), played + (t - started) * 1e-9 * rate * speed); started = t }
         @Synchronized override fun writable(): Int { tick(); return (CAP - (buffered - played.toLong())).toInt() }
         @Synchronized override fun write(data: FloatArray, frames: Int): Int { for (i in 0 until frames) heardAudio += data[2 * i]; buffered += frames; return frames }
         @Synchronized override fun play() { tick(); playing = true }
         @Synchronized override fun pause() { tick(); playing = false }
-        @Synchronized override fun flush() { heardAudio.clear(); buffered = 0; played = 0.0; started = System.nanoTime() }
+        @Synchronized override fun finish() { filled = CAP.toLong() }
+        @Synchronized override fun flush() { begun = false; filled = 0; heardAudio.clear(); buffered = 0; played = 0.0; started = System.nanoTime() }
         @Synchronized override fun heard(): Long { tick(); return played.toLong() }
         @Volatile var released = false
         @Synchronized fun left(): Long { tick(); return buffered - played.toLong() }
+        @Synchronized fun isPlaying() = playing
         override fun release() { released = true }
         companion object { const val CAP = 4096 }
     }
@@ -140,5 +145,57 @@ class DjMixPlayerTest {
         assertTrue(end.await(10, TimeUnit.SECONDS))
         assertEquals(p.length.toInt(), s.heardAudio.size)
         m.release()
+    }
+
+    /** Real outputs do not start until their buffer is fairly full. */
+    @Test fun aSeekToJustBeforeTheEndStillEnds() {
+        val p = plan(10); val s = FakeSink(rate, 1.0, startAt = 4000); val end = CountDownLatch(1)
+        val m = DjMixPlayer(p, { tone }, s) { end.countDown() }
+        m.start(); Thread.sleep(200); assertTrue(m.seek(p.length - rate / 20))
+        assertTrue(end.await(5, TimeUnit.SECONDS))
+        assertEquals(rate / 20, s.heardAudio.size)
+        m.release()
+    }
+
+    @Test fun aFailingOutputOrSongIsReportedOnceAndStopsEverything() {
+        val bad = object : PcmSource { override val frames = rate * 60L; override fun sample(frame: Long, channel: Int) = if (frame > rate) error("disk gone") else 0.1 }
+        val deadSink = object : FakeSink(rate, 1.0) { private var n = 0; override fun write(data: FloatArray, frames: Int): Int { if (n++ > 20) error("output gone"); return super.write(data, frames) } }
+        for ((src, sink) in listOf(bad to FakeSink(rate, 4.0), tone to deadSink)) {
+            val errors = java.util.concurrent.LinkedBlockingQueue<String>()
+            val m = DjMixPlayer(plan(30), { src }, sink) { errors += it?.message ?: "none" }
+            m.start()
+            assertTrue(errors.poll(10, TimeUnit.SECONDS)!!.endsWith("gone"))
+            val closed = CountDownLatch(1); m.release { closed.countDown() }
+            assertTrue(closed.await(3, TimeUnit.SECONDS) && errors.isEmpty())
+        }
+    }
+
+    @Test fun aSeekIsEitherPlayedOrRefusedAroundTheEnd() {
+        repeat(25) { k ->
+            val p = plan(1); val s = FakeSink(rate, 8.0); val end = CountDownLatch(1)
+            val m = DjMixPlayer(p, { tone }, s) { end.countDown() }
+            m.start(); Thread.sleep(118L + k % 12)
+            val taken = m.seek(0)
+            assertTrue(end.await(5, TimeUnit.SECONDS))
+            if (taken) assertEquals(p.length.toInt(), s.heardAudio.size)
+            m.release()
+        }
+    }
+
+    @Test fun cancellingDuringALongSeekEndsAtOnce() {
+        val end = CountDownLatch(1); val p = plan(3600)
+        val slow = DjPlan(p.sampleRate, p.length, p.decks, DjPlan.MasterSpec(release = 0.0)) // a limiter that never lets go has to be rendered in full
+        val m = DjMixPlayer(slow, { tone }, FakeSink(rate, 1.0)) { end.countDown() }
+        m.start(); Thread.sleep(100); m.seek(rate * 3500L); Thread.sleep(60); m.cancel()
+        assertTrue(end.await(1, TimeUnit.SECONDS))
+        m.release()
+    }
+
+    @Test fun pausingDuringSeeksStaysPaused() {
+        repeat(20) {
+            val s = FakeSink(rate, 1.0); val m = DjMixPlayer(plan(30), { tone }, s)
+            m.start(); Thread.sleep(20); m.seek(rate * 10L); Thread.sleep((it % 5).toLong()); m.pause(); Thread.sleep(60)
+            assertFalse(s.isPlaying()); m.release()
+        }
     }
 }

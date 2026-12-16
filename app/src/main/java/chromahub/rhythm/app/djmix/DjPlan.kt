@@ -161,6 +161,9 @@ class Lane(param: DeckParam, points: List<Point>) {
         c = Array(sorted.size) { sorted[it].curve }
     }
 
+    /** Smallest value the lane ever takes; every curve stays between its points. */
+    val lowest: Double get() = out(v.min())
+
     /** Value at output frame [t]. Cheap when [t] only grows; any order is allowed. */
     fun at(t: Long): Double {
         if (t < at[0]) return out(v[0])

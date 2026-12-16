@@ -111,8 +111,9 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
         get() {
             val repeats = if (useEcho) kotlin.math.ceil(kotlin.math.ln(1e-7) / kotlin.math.ln(max(spec.echoFeedback, 0.05))) + 1 else 0.0
             val room = if (useReverb) spec.reverbSeconds * fs * 140 / 60 else 0.0
-            // the isolator and the sweep filters ring too: 10 Hz needs about a quarter of a second
-            val filters = if (useIso || has(DeckParam.HPF) || has(DeckParam.LPF)) 0.25 * fs else 0.0
+            // the isolator and the sweep filters ring too, longer the lower they are set: about a second at 5 Hz
+            val lowest = listOfNotNull(if (useIso) LOW_HZ else null, lanes[DeckParam.HPF.ordinal]?.lowest, lanes[DeckParam.LPF.ordinal]?.lowest).minOrNull()
+            val filters = if (lowest == null) 0.0 else 26 / (PI * sqrt(2.0) * max(5.0, lowest)) * fs
             return (max(repeats * spec.echoSamples, room) + filters).toLong()
         }
 
@@ -425,7 +426,17 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
     private var t = 0L
     private var inBlock = DeckProcessor.BLOCK
     private var skip = limiter?.latency ?: 0
-    private val warmUp = plan.sampleRate * 2L + (voices.maxOfOrNull { it.deck.tailFrames } ?: 0L)
+
+    /** Frames of real rendering after which nothing earlier can be heard, or null if the limiter never lets go. */
+    private val warmUp: Long? = run {
+        val release = plan.master.release
+        val limit = when {
+            limiter == null -> 0.0
+            release <= 0 -> return@run null
+            else -> plan.master.lookahead + 9.3 / -kotlin.math.ln(max(1 - release, 1e-9)) // gain back to within 0.0001
+        }
+        (limit + (voices.maxOfOrNull { it.deck.tailFrames } ?: 0L) + plan.sampleRate / 2).toLong()
+    }
 
     var position = 0L
         private set
@@ -452,10 +463,10 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
     /**
      * Moves a fresh renderer to output frame [to], sounding as if it had played from the start.
      * Song positions, loops and jumps are followed exactly all the way, which is cheap. Only the last stretch,
-     * as long as the longest effect tail plus two seconds for the limiter, is really rendered.
+     * as long as the longest effect tail and the limiter's memory, is really rendered.
      */
     fun skipTo(to: Long, stop: () -> Boolean = { false }) {
-        val start = (to - warmUp) / DeckProcessor.BLOCK * DeckProcessor.BLOCK
+        val start = if (warmUp == null) 0 else (to - warmUp) / DeckProcessor.BLOCK * DeckProcessor.BLOCK
         if (position == 0L && t == 0L && start > 0) {
             for (v in voices) {
                 var b = 0L

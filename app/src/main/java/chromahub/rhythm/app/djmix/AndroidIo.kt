@@ -31,6 +31,7 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
     private val info = MediaCodec.BufferInfo()
     private var inputDone = false
     private var ended = false
+    private var settled = false
     private var encoding = AudioFormat.ENCODING_PCM_16BIT
     private var index = -1
     private var buffer: ByteBuffer? = null
@@ -49,16 +50,22 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
                 ?: throw IOException("no audio track")
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
+            // Android's decoder cuts the padding itself when it is told about it, on some versions and for some formats.
+            // Taking the numbers out of its hands leaves one place that does it, always.
+            val delay = int(format, MediaFormat.KEY_ENCODER_DELAY)
+            val padding = int(format, MediaFormat.KEY_ENCODER_PADDING)
+            format.setInteger(MediaFormat.KEY_ENCODER_DELAY, 0)
+            format.setInteger(MediaFormat.KEY_ENCODER_PADDING, 0)
             made = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = made
             codec.configure(format, null, null, 0)
             codec.start()
-            fun int(k: String) = if (format.containsKey(k)) format.getInteger(k) else 0
-            sampleRate = int(MediaFormat.KEY_SAMPLE_RATE)
-            channels = int(MediaFormat.KEY_CHANNEL_COUNT)
+            sampleRate = int(format, MediaFormat.KEY_SAMPLE_RATE)
+            channels = int(format, MediaFormat.KEY_CHANNEL_COUNT)
             // the decoder's own word on rate and channels counts (HE-AAC doubles the rate), so decode up to the first audio
             advance()
-            trim = GaplessTrim(int(MediaFormat.KEY_ENCODER_DELAY), int(MediaFormat.KEY_ENCODER_PADDING))
+            trim = GaplessTrim(delay, padding)
+            settled = true
         } catch (e: Exception) {
             made?.release()
             extractor.release()
@@ -81,8 +88,12 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
             val o = codec.dequeueOutputBuffer(info, 10_000)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val f = codec.outputFormat
-                sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                val rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                val count = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                // everything after this stream is set up for one format; carrying on would shift or garble the song
+                if (settled && (rate != sampleRate || count != channels)) throw IOException("format changes inside the song")
+                sampleRate = rate
+                channels = count
                 encoding = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
             } else if (o >= 0) {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) ended = true
@@ -110,6 +121,8 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
     }
 
     companion object {
+        private fun int(f: MediaFormat, k: String) = if (f.containsKey(k)) f.getInteger(k) else 0
+
         /** Whole frames from [b] to floats; returns frames. */
         fun decodePcm(b: ByteBuffer, encoding: Int, channels: Int, out: FloatArray): Int {
             val bytes = when (encoding) {
@@ -175,6 +188,8 @@ class AudioTrackSink(rate: Int, sessionId: Int = 0) : PcmSink {
     private val frames = track.bufferSizeInFrames
     private var written = 0L
     private var head = 0L
+    private var silence = 0L
+    private val zeros = FloatArray(2048)
 
     /** The 32-bit head position, continued past its wrap after 12 to 27 hours. */
     private fun position(): Long {
@@ -183,7 +198,7 @@ class AudioTrackSink(rate: Int, sessionId: Int = 0) : PcmSink {
         return head
     }
 
-    override fun writable(): Int = synchronized(lock) { (frames - (written - position())).toInt().coerceAtLeast(0) }
+    override fun writable(): Int = synchronized(lock) { (frames - (written + silence - position())).toInt().coerceAtLeast(0) }
     override fun write(data: FloatArray, frames: Int): Int = synchronized(lock) {
         val n = track.write(data, 0, frames * 2, AudioTrack.WRITE_NON_BLOCKING)
         if (n < 0) throw IllegalStateException("AudioTrack write $n")
@@ -192,7 +207,17 @@ class AudioTrackSink(rate: Int, sessionId: Int = 0) : PcmSink {
     }
     override fun play() = synchronized(lock) { track.play() }
     override fun pause() = synchronized(lock) { track.pause() }
-    override fun flush() = synchronized(lock) { track.pause(); track.flush(); written = 0; head = 0 }
-    override fun heard(): Long = synchronized(lock) { position() }
+    override fun flush() = synchronized(lock) { track.pause(); track.flush(); written = 0; silence = 0; head = 0 }
+    override fun heard(): Long = synchronized(lock) { minOf(written, position()) }
+
+    /** A track does not start until its buffer is fairly full, so a short rest would wait for ever; silence fills it up. */
+    override fun finish(): Unit = synchronized(lock) {
+        while (silence < frames) {
+            val n = track.write(zeros, 0, zeros.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (n < 0) throw IllegalStateException("AudioTrack write $n")
+            if (n == 0) return
+            silence += n / 2
+        }
+    }
     override fun release() = synchronized(lock) { track.release() }
 }

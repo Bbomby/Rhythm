@@ -111,4 +111,26 @@ class DjMixRendererTest {
             assertTrue("at $at differs by $worst", worst < 1e-4f)
         }
     }
+
+    @Test fun seekingKeepsALimiterThatNeverLetsGo() {
+        val rate = 48_000
+        val song = FloatPcmSource(FloatArray(rate * 2 * 20) { if (it < rate * 2) 1f else 0.3f })
+        val plan = DjPlan(rate, rate * 15L, listOf(DjPlan.DeckSpec("A", "a", events = listOf(DjPlan.DeckEvent(0, DjPlan.Op.PLAY)), lanes = mapOf(DeckParam.GAIN to Lane(DeckParam.GAIN, listOf(Lane.Point(0, 1.0)))))), DjPlan.MasterSpec(ceiling = 0.5, release = 0.0))
+        val r = DjMixRenderer(plan) { song }
+        r.skipTo(rate * 10L)
+        val out = FloatArray(200)
+        r.render(out, 100)
+        assertEquals(0.15f, out[100], 0.001f)
+    }
+
+    @Test fun aVeryLowFilterRingsOutInsteadOfBeingCut() {
+        val rate = 48_000
+        val song = FloatPcmSource(FloatArray(rate * 2 * 4) { 0.8f })
+        val plan = DjPlan(rate, rate * 4L, listOf(DjPlan.DeckSpec("A", "a", events = listOf(DjPlan.DeckEvent(0, DjPlan.Op.PLAY), DjPlan.DeckEvent(rate.toLong(), DjPlan.Op.STOP)), lanes = mapOf(DeckParam.GAIN to Lane(DeckParam.GAIN, listOf(Lane.Point(0, 1.0))), DeckParam.LPF to Lane(DeckParam.LPF, listOf(Lane.Point(0, 5.0)))))))
+        val out = FloatArray(rate * 8)
+        DjMixRenderer(plan) { song }.render(out, rate * 4)
+        var jump = 0f
+        for (i in rate + 200 until rate * 4) jump = maxOf(jump, abs(out[2 * i] - out[2 * i - 2]))
+        assertTrue("jump $jump", jump < 0.001f)
+    }
 }
