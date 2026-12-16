@@ -87,9 +87,10 @@ class DeckSourceTest {
             }
             val drift = err.takeLast(20).average() - err.take(20).average()
             val spread = err.max() - err.min()
-            println("stretch $speed: drift %.2f ms, hit spread %.2f ms over $seconds s".format(drift, spread))
+            println("stretch $speed: drift %.2f ms, hit spread %.2f ms, middle %.2f ms over $seconds s".format(drift, spread, err.average()))
             assertTrue("$speed drift $drift ms", abs(drift) < 2.0)
-            assertTrue("$speed spread $spread ms", spread < 24.0)
+            assertTrue("$speed spread $spread ms", spread < 6.0)
+            assertTrue("$speed hits off by ${err.average()} ms", abs(err.average()) < 3.0)
         }
     }
 

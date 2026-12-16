@@ -167,15 +167,24 @@ class SincResampler(from: Int, to: Int, private val out: FrameSink) : FrameSink 
  * Pitch-preserving stretch by overlap-add with a search for the best-matching splice (WSOLA).
  * Output frame n always comes from around source frame n * speed: the search moves a splice by at most
  * [SEARCH_S], and the error never accumulates, which is what keeps two songs on the beat for minutes.
+ * Hits decide where it splices: the position is put right in the gap before a hit, and a hit that has begun
+ * is played through, because a splice across it would sound it twice.
  */
 class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameSink) : FrameSink {
     private val hop = (rate * HOP_S).toInt()
     private val search = (rate * SEARCH_S).toInt()
+    private val lock = (rate * LOCK_S).toInt()
     private val window = FloatArray(2 * hop) { (0.5 - 0.5 * cos(PI * it / hop)).toFloat() }
     private val cap = 1 shl (32 - Integer.numberOfLeadingZeros(8 * hop + 4 * search))
     private val mask = (cap - 1).toLong()
     private val left = FloatArray(cap)
     private val right = FloatArray(cap)
+    private val cell = rate / 1000 // hits are looked for in steps of 1 ms
+    private val rise = FloatArray(cap / cell + 2)
+    private val power = FloatArray(20)
+    private var cells = 0L
+    private var sum = 0f
+    private var before = 0f
     private val tailL = FloatArray(hop)
     private val tailR = FloatArray(hop)
     private var have = 0L
@@ -188,6 +197,17 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameS
         left[(have and mask).toInt()] = l
         right[(have and mask).toInt()] = r
         have++
+        val m = l + r
+        sum += (m - before) * (m - before) // the difference favours the click of a hit over the bass under it
+        before = m
+        if (have % cell == 0L) {
+            var mean = 1e-6f * cell
+            for (x in power) mean += x / power.size
+            rise[(cells % rise.size).toInt()] = sum / mean
+            power[(cells % power.size).toInt()] = sum
+            cells++
+            sum = 0f
+        }
         while (ready()) splice()
     }
 
@@ -198,7 +218,7 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameS
     }
 
     private fun target() = (block * hop * speed).roundToLong()
-    private fun ready() = have >= target() + 2 * hop + search && (total < 0 || written < total)
+    private fun ready() = have >= target() + 3 * hop + search + cell && (total < 0 || written < total)
 
     private fun splice() {
         val want = target()
@@ -225,27 +245,39 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameS
     /** Splice near [want] whose start looks most like the audio at [natural]: coarse, then fine. */
     private fun best(natural: Long, want: Long): Long {
         if (natural == want) return want
+        if (abs(natural - want) <= lock && hit(natural - cell, natural + hop)) return natural
+        val pull = if (hit(natural + hop, natural + 2 * hop)) PULL_BEFORE_HIT else PULL
+        val aim = want - (AHEAD * hop * (1 - speed)).roundToLong() // playing on drifts, so aim for the middle of the next pieces
         val from = maxOf(want - search, have - cap + 1, 0)
         val to = want + search
         var bestAt = want
         var bestScore = Float.NEGATIVE_INFINITY
         var s = from
         while (s <= to) {
-            val c = likeness(natural, s, 8)
+            val c = likeness(natural, s, 8) - cost(s - aim, pull)
             if (c > bestScore) { bestScore = c; bestAt = s }
             s += 4
         }
         val mid = bestAt
         bestScore = Float.NEGATIVE_INFINITY
         for (q in maxOf(from, mid - 4)..minOf(to, mid + 4)) {
-            val c = likeness(natural, q, 2)
+            val c = likeness(natural, q, 2) - cost(q - aim, pull)
             if (c > bestScore) { bestScore = c; bestAt = q }
         }
         return bestAt
     }
 
+    private fun cost(off: Long, pull: Float): Float { val x = off.toFloat() / search; return pull * x * x }
+
+    private fun hit(from: Long, to: Long): Boolean {
+        for (c in maxOf(0, from / cell)..minOf(cells - 1, to / cell)) if (rise[(c % rise.size).toInt()] > HIT) return true
+        return false
+    }
+
+    /** 1 when the two pieces are the same, 0 when they have nothing in common. */
     private fun likeness(a: Long, b: Long, step: Int): Float {
         var xy = 0f
+        var xx = 1e-9f
         var yy = 1e-9f
         var i = 0
         while (i < hop) {
@@ -254,10 +286,11 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameS
             val x = left[p] + right[p]
             val y = left[q] + right[q]
             xy += x * y
+            xx += x * x
             yy += y * y
             i += step
         }
-        return xy / sqrt(yy)
+        return xy / sqrt(xx * yy)
     }
 
     private fun emit(x: Float, y: Float) {
@@ -270,5 +303,11 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameS
         /** Long enough to carry two periods of a 45 Hz sub, short enough not to double a snare. */
         const val HOP_S = 0.024
         const val SEARCH_S = 0.011
+        // Tuned on eight songs and confirmed on eight others, see tools/fold_play/stretch_bench.py in the lab.
+        private const val AHEAD = 2.0
+        private const val LOCK_S = 0.003
+        private const val HIT = 3f
+        private const val PULL = 2f
+        private const val PULL_BEFORE_HIT = 20f
     }
 }

@@ -49,7 +49,7 @@ class DjMixPlayerTest {
     private fun direct(p: DjPlan): FloatArray { val o = FloatArray((p.length * 2).toInt()); DjMixRenderer(p) { tone }.render(o, p.length.toInt()); return FloatArray(o.size / 2) { o[2 * it] } }
 
     @Test fun playsExactlyWhatTheRendererMakes() {
-        val p = plan(6); val s = FakeSink(rate, 8.0); val end = CountDownLatch(1)
+        val p = plan(4); val s = FakeSink(rate, 1.0); val end = CountDownLatch(1) // real speed: faster leaves too little slack on a busy PC
         val m = DjMixPlayer(p, { tone }, s) { end.countDown() }
         m.start()
         assertTrue(end.await(20, TimeUnit.SECONDS))

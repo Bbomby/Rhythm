@@ -202,6 +202,11 @@ class AudioTrackSink(rate: Int, sessionId: Int = 0) : PcmSink {
     private var silence = 0L
     private val zeros = FloatArray(2048)
 
+    /** Times the device itself ran dry, as Android counts them. */
+    val deviceUnderruns: Int get() = synchronized(lock) { track.underrunCount }
+    /** Where the sound goes and how it is buffered, for diagnostics. */
+    val route: String get() = synchronized(lock) { "device type ${track.routedDevice?.type ?: -1}, buffer $frames frames, ${track.sampleRate} Hz" }
+
     /** The 32-bit head position, continued past its wrap after 12 to 27 hours. */
     private fun position(): Long {
         val p = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
