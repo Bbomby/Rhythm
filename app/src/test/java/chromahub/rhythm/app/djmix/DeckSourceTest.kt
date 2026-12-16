@@ -149,4 +149,17 @@ class DeckSourceTest {
         )
         for ((enc, b) in cases) { assertEquals(1, MediaCodecStream.decodePcm(b, enc, 2, out)); assertEquals("$enc", 0.5f, out[0], 1e-4f); assertEquals("$enc", -0.5f, out[1], 1e-4f) }
     }
+
+    @Test fun silentLeadComesBeforeTheSong() {
+        val trim = GaplessTrim(0, 0, 529)
+        val out = FloatArray(200)
+        var left = 1000
+        val got = ArrayList<Float>()
+        while (true) {
+            val n = trim.read(out, 2) { o -> if (left == 0) -1 else minOf(left, 100).also { k -> o.fill(1f, 0, k * 2); left -= k } }
+            if (n < 0) break
+            for (i in 0 until n) got += out[2 * i]
+        }
+        assertEquals(List(529) { 0f } + List(1000) { 1f }, got)
+    }
 }

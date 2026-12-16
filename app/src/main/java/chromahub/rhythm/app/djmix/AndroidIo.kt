@@ -64,7 +64,10 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
             channels = int(format, MediaFormat.KEY_CHANNEL_COUNT)
             // the decoder's own word on rate and channels counts (HE-AAC doubles the rate), so decode up to the first audio
             advance()
-            trim = GaplessTrim(delay, padding)
+            // Android always drops the MP3 decoder's own delay. The PC decoder behind the plans keeps it when the file
+            // carries no length information; measured on a Fold: exactly 529 frames. Putting them back keeps the beat.
+            val bare = format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_MPEG && delay == 0 && padding == 0
+            trim = GaplessTrim(delay, padding, if (bare) MP3_DECODER_DELAY else 0)
             settled = true
         } catch (e: Exception) {
             made?.release()
@@ -121,6 +124,8 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
     }
 
     companion object {
+        private const val MP3_DECODER_DELAY = 529
+
         private fun int(f: MediaFormat, k: String) = if (f.containsKey(k)) f.getInteger(k) else 0
 
         /** Whole frames from [b] to floats; returns frames. */
@@ -144,13 +149,19 @@ class MediaCodecStream(context: Context, uri: Uri) : PcmStream, Closeable {
     }
 }
 
-/** Drops [delay] frames at the start and [padding] at the end of a stream whose length is not known in advance. */
-class GaplessTrim(private val delay: Int, private val padding: Int) {
+/** Drops [delay] frames at the start and [padding] at the end of a stream whose length is not known in advance; [lead] silent frames go in front. */
+class GaplessTrim(delay: Int, private val padding: Int, private var lead: Int = 0) {
     private var skip = delay
     private var held = FloatArray(0)
     private var count = 0
 
     fun read(out: FloatArray, channels: Int, source: (FloatArray) -> Int): Int {
+        if (lead > 0) {
+            val n = minOf(lead, out.size / channels)
+            out.fill(0f, 0, n * channels)
+            lead -= n
+            return n
+        }
         while (true) {
             val n = source(out)
             if (n < 0) return -1 // what is still held is the padding
