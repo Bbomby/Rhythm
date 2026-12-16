@@ -119,4 +119,34 @@ class DeckSourceTest {
         plan(0.0002).validate()
         for (bad in listOf(-1.0, 1.5, Double.NaN)) assertTrue("$bad", runCatching { plan(bad).validate() }.isFailure)
     }
+
+    @Test fun encoderPaddingIsCutAtBothEnds() {
+        for ((delay, pad) in listOf(0 to 0, 1105 to 0, 576 to 1300, 2112 to 5)) for (piece in listOf(100, 1152, 5000)) {
+            val total = 20_000
+            var at = 0
+            val trim = GaplessTrim(delay, pad)
+            val got = ArrayList<Float>()
+            val out = FloatArray(2 * 1152)
+            while (true) {
+                val n = trim.read(out, 2) { o ->
+                    if (at >= total) -1 else { val k = minOf(piece, o.size / 2, total - at); for (i in 0 until k) { o[2 * i] = (at + i).toFloat(); o[2 * i + 1] = -(at + i).toFloat() }; at += k; k }
+                }
+                if (n < 0) break
+                for (i in 0 until n) { got += out[2 * i]; assertEquals(-out[2 * i], out[2 * i + 1], 0f) }
+            }
+            assertEquals("$delay/$pad/$piece", (delay until total - pad).map { it.toFloat() }, got)
+        }
+    }
+
+    @Test fun everyPcmFormatDecodesToTheSameLevel() {
+        val out = FloatArray(4)
+        fun buf(n: Int, f: java.nio.ByteBuffer.() -> Unit) = java.nio.ByteBuffer.allocate(n).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply(f).apply { flip() }
+        val cases = mapOf(
+            2 to buf(4) { putShort(16384); putShort(-16384) },
+            4 to buf(8) { putFloat(0.5f); putFloat(-0.5f) },
+            21 to buf(6) { put(0); put(0); put(0x40); put(0); put(0); put(0xC0.toByte()) },
+            22 to buf(8) { putInt(1 shl 30); putInt(-(1 shl 30)) },
+        )
+        for ((enc, b) in cases) { assertEquals(1, MediaCodecStream.decodePcm(b, enc, 2, out)); assertEquals("$enc", 0.5f, out[0], 1e-4f); assertEquals("$enc", -0.5f, out[1], 1e-4f) }
+    }
 }
