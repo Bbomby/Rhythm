@@ -21,7 +21,7 @@ object DjMixPlayTest {
     @JvmStatic
     fun main(args: Array<String>) {
         @Suppress("DEPRECATION") if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-        val code = try { run(File(args[0])); 0 } catch (e: Throwable) { println("FAILED $e"); e.printStackTrace(System.out); 1 }
+        val code = try { run(File(args[0]), args.getOrNull(1)?.toDouble()); 0 } catch (e: Throwable) { println("FAILED $e"); e.printStackTrace(System.out); 1 }
         println("done")
         System.out.flush()
         Runtime.getRuntime().halt(code)
@@ -42,7 +42,8 @@ object DjMixPlayTest {
         }
     }
 
-    private fun run(dir: File) {
+    /** With [slowFrom], minutes into the mix: the whole mix once, one pause, one seek back, then 13 % slower to the end. */
+    private fun run(dir: File, slowFrom: Double?) {
         val plan = DjPlan.fromJson(File(dir, "plan.json").readText())
         val rate = plan.sampleRate
         println("android ${android.os.Build.VERSION.RELEASE}, mix of ${plan.length / rate} s, ${plan.decks.size} songs")
@@ -76,6 +77,42 @@ object DjMixPlayTest {
         }
         fun at(p: DjMixPlayer) = p.position / rate.toDouble()
 
+        if (slowFrom != null) {
+            play("long") { p, sink, end ->
+                var n0 = p.renderNanos
+                var f0 = p.renderedFrames
+                val begun = System.nanoTime()
+                fun until(seconds: Double) {
+                    var mark = System.nanoTime()
+                    var from = at(p)
+                    while (at(p) < seconds && end.count > 0) {
+                        end.await(100, TimeUnit.MILLISECONDS)
+                        val now = System.nanoTime()
+                        if (now - mark < 30_000_000_000L) continue
+                        val n1 = p.renderNanos
+                        val f1 = p.renderedFrames
+                        println("  %5.0f s: at %6.1f s, speed %.3f, mixing %.1f times real time, empty ring %d, device ran dry %d".format((now - begun) * 1e-9, at(p), (at(p) - from) / ((now - mark) * 1e-9), (f1 - f0) / rate.toDouble() / maxOf(1e-9, (n1 - n0) * 1e-9), p.underruns, sink.deviceUnderruns))
+                        n0 = n1; f0 = f1; mark = now; from = at(p)
+                    }
+                }
+                until(120.0)
+                p.pause()
+                Thread.sleep(2000)
+                p.resume()
+                println("  paused 2 s at %.1f s and went on".format(at(p)))
+                until(180.0)
+                val t = System.nanoTime()
+                println("  seek back 10 s accepted ${p.seek(170L * rate)}")
+                while (at(p) <= 170.02 && System.nanoTime() - t < 10_000_000_000L) Thread.sleep(2)
+                println("  sounding again after %.0f ms".format((System.nanoTime() - t) * 1e-6))
+                until(slowFrom * 60)
+                sink.setSpeed(0.87f)
+                println("  13 %% slower from %.1f s".format(at(p)))
+                until(Double.MAX_VALUE)
+            }
+            songs.values.forEach { it.close() }
+            return
+        }
         play("main") { p, sink, end ->
             fun watch(seconds: Int) {
                 val from = at(p)
