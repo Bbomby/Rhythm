@@ -106,12 +106,14 @@ class DeckProcessor(plan: DjPlan, private val spec: DjPlan.DeckSpec, private val
         }
     }
 
-    /** Frames the echo and reverb need to fall by 140 dB after their input stops. */
+    /** Frames the filters, echo and reverb need to fall by 140 dB after their input stops. */
     val tailFrames: Long
         get() {
             val repeats = if (useEcho) kotlin.math.ceil(kotlin.math.ln(1e-7) / kotlin.math.ln(max(spec.echoFeedback, 0.05))) + 1 else 0.0
             val room = if (useReverb) spec.reverbSeconds * fs * 140 / 60 else 0.0
-            return max(repeats * spec.echoSamples, room).toLong()
+            // the isolator and the sweep filters ring too: 10 Hz needs about a quarter of a second
+            val filters = if (useIso || has(DeckParam.HPF) || has(DeckParam.LPF)) 0.25 * fs else 0.0
+            return (max(repeats * spec.echoSamples, room) + filters).toLong()
         }
 
     private fun has(p: DeckParam) = lanes[p.ordinal] != null
@@ -427,9 +429,9 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
      * Moves to output frame [to] with every deck, effect and the limiter in the state it would have had.
      * Costs the render time of what is skipped, which the render-ahead thread pays, not the listener's audio.
      */
-    fun skipTo(to: Long) {
+    fun skipTo(to: Long, stop: () -> Boolean = { false }) {
         val bin = FloatArray(1024)
-        while (position < to) if (render(bin, minOf(512L, to - position).toInt()) < 0) break
+        while (position < to && !stop()) if (render(bin, minOf(512L, to - position).toInt()) < 0) break
     }
 
     private fun nextBlock() {

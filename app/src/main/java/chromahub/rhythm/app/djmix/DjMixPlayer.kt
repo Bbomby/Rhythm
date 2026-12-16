@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.djmix
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.Volatile
@@ -35,17 +36,22 @@ class DjMixPlayer(
     aheadSeconds: Double = 2.0,
     private val onEnded: () -> Unit = {},
 ) {
-    private val size = 1 shl (32 - Integer.numberOfLeadingZeros((plan.sampleRate * aheadSeconds).toInt()))
+    private val size = 1 shl (32 - Integer.numberOfLeadingZeros(maxOf((plan.sampleRate * aheadSeconds).toInt(), 4 * BLOCK)))
     private val ring = FloatArray(size * 2)
     private val written = AtomicLong()
     private val taken = AtomicLong()
 
     @Volatile private var running = true
     @Volatile private var playing = false
-    @Volatile private var seekTo = -1L
+    @Volatile private var cancelled = false
+    private val released = AtomicBoolean()
+
+    /** Newest seek request, or -1. Taken atomically, so a request made while another is being rendered is never lost. */
+    private val wanted = AtomicLong(-1)
+    @Volatile private var seeking = false
+    @Volatile private var flushRequest = false
     @Volatile private var base = 0L
     @Volatile private var endAt = Long.MAX_VALUE
-    @Volatile private var fadeFrom = Long.MAX_VALUE
 
     /** Times the output wanted audio and the ring was empty although the mix was not over. */
     @Volatile var underruns = 0
@@ -55,8 +61,12 @@ class DjMixPlayer(
     @Volatile var renderedFrames = 0L
         private set
 
-    /** Mix position being heard, in frames. */
-    val position: Long get() = minOf(plan.length, base + sink.heard())
+    /** Mix position being heard, in frames; during a seek, where it is going. */
+    val position: Long
+        get() {
+            val w = wanted.get()
+            return if (w >= 0) w else if (seeking) base else minOf(plan.length, base + sink.heard())
+        }
 
     private val renderThread = Thread(::renderLoop, "dj-mix-render").apply { priority = Thread.NORM_PRIORITY + 2 }
     private val outputThread = Thread(::outputLoop, "dj-mix-output").apply { priority = Thread.MAX_PRIORITY }
@@ -64,34 +74,48 @@ class DjMixPlayer(
     fun start() { playing = true; sink.play(); renderThread.start(); outputThread.start() }
     fun pause() { playing = false; sink.pause() }
     fun resume() { sink.play(); playing = true; LockSupport.unpark(outputThread) }
-    fun seek(frame: Long) { seekTo = frame.coerceIn(0, plan.length - 1); LockSupport.unpark(renderThread) }
+    fun seek(frame: Long) { wanted.set(frame.coerceIn(0, plan.length - 1)); LockSupport.unpark(renderThread) }
 
     /** Ends the mix with a short fade from what is already rendered, for handing back to normal playback. */
-    fun cancel() { if (fadeFrom == Long.MAX_VALUE) fadeFrom = taken.get() }
-    fun release() {
-        running = false
-        LockSupport.unpark(renderThread); LockSupport.unpark(outputThread)
-        if (Thread.currentThread() !== renderThread && renderThread.isAlive) renderThread.join(2_000)
-        if (Thread.currentThread() !== outputThread && outputThread.isAlive) outputThread.join(2_000)
-        sink.release()
-    }
+    fun cancel() { cancelled = true; LockSupport.unpark(outputThread) }
 
-    @Volatile private var flushRequest = false
+    /**
+     * Stops both threads, then releases the sink and runs [then], where the songs can be closed.
+     * If a thread is stuck in the device, that happens when it comes back: never while it still uses them.
+     */
+    fun release(then: () -> Unit = {}) {
+        if (!released.compareAndSet(false, true)) return
+        running = false
+        LockSupport.unpark(renderThread)
+        LockSupport.unpark(outputThread)
+        val others = listOf(renderThread, outputThread).filter { it !== Thread.currentThread() }
+        others.forEach { it.join(1_000) }
+        val finish = { sink.release(); then() }
+        if (others.none { it.isAlive }) finish()
+        else Thread({ others.forEach { it.join() }; finish() }, "dj-mix-release").start()
+    }
 
     private fun renderLoop() {
         var renderer = DjMixRenderer(plan, sources)
         val block = FloatArray(BLOCK * 2)
         while (running) {
-            val to = seekTo
-            if (to >= 0) {
-                // a plan's filters, echoes and loops depend on what came before, so a seek renders forward from the start of the decks sounding there
-                flushRequest = true
-                while (running && flushRequest) LockSupport.parkNanos(500_000)
-                renderer = DjMixRenderer(plan, sources)
-                renderer.skipTo(to)
+            if (wanted.get() >= 0) {
+                seeking = true // before taking the request, so the output thread sees one or the other
+                val to = wanted.getAndSet(-1)
                 base = to
-                written.set(0); taken.set(0); endAt = Long.MAX_VALUE
-                seekTo = -1
+                flushRequest = true
+                LockSupport.unpark(outputThread)
+                while (running && flushRequest) LockSupport.parkNanos(500_000)
+                if (!running) return
+                // filters, echoes and loops depend on what came before, so a seek renders forward from the start
+                renderer = DjMixRenderer(plan, sources)
+                renderer.skipTo(to) { !running || wanted.get() >= 0 }
+                if (!running) return
+                if (wanted.get() >= 0) continue
+                written.set(0)
+                taken.set(0)
+                endAt = Long.MAX_VALUE
+                seeking = false
             }
             if (endAt != Long.MAX_VALUE || size - (written.get() - taken.get()) < BLOCK) { LockSupport.parkNanos(2_000_000); continue }
             val t = System.nanoTime()
@@ -108,12 +132,28 @@ class DjMixPlayer(
     private fun outputLoop() {
         val chunk = FloatArray(BLOCK * 2)
         var primed = false
+        var fade = Long.MAX_VALUE // ring position where a cancelled mix starts to fade
         while (running) {
-            if (flushRequest) { sink.flush(); if (playing) sink.play(); primed = false; flushRequest = false; LockSupport.unpark(renderThread); LockSupport.parkNanos(1_000_000); continue }
-            if (!playing || seekTo >= 0) { LockSupport.parkNanos(5_000_000); continue }
+            if (flushRequest) {
+                sink.flush()
+                if (playing) sink.play()
+                primed = false
+                flushRequest = false
+                LockSupport.unpark(renderThread)
+                // the flush already silenced a mix that was being cancelled
+                if (cancelled) break
+                continue
+            }
+            if (cancelled && !playing) break
+            if (!playing || seeking || wanted.get() >= 0) { LockSupport.parkNanos(2_000_000); continue }
             val at = taken.get()
-            val fade = fadeFrom
-            if (at >= endAt || (fade != Long.MAX_VALUE && at >= fade + FADE)) { running = false; onEnded(); return }
+            if (cancelled && fade == Long.MAX_VALUE) fade = at
+            if (at >= endAt || (fade != Long.MAX_VALUE && at >= fade + FADE)) {
+                // everything is handed over; the mix is over when it has been heard
+                if (sink.heard() >= at) break
+                LockSupport.parkNanos(2_000_000)
+                continue
+            }
             val ready = minOf(written.get() - at, sink.writable().toLong(), BLOCK.toLong()).toInt()
             if (ready <= 0) {
                 if (written.get() == at && primed && sink.writable() > 0 && endAt == Long.MAX_VALUE) underruns++
@@ -131,6 +171,7 @@ class DjMixPlayer(
             val n = sink.write(chunk, ready)
             if (n > 0) taken.addAndGet(n.toLong())
         }
+        if (running) { running = false; LockSupport.unpark(renderThread); onEnded() }
     }
 
     companion object {

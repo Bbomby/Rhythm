@@ -108,4 +108,15 @@ class DeckSourceTest {
 
     @Test fun emptyInputIsRefused() = assertNull(SpooledPcm.prepare(Gen(44_100, 2, 0) { _, _ -> 0.0 }, 44_100, 1.0, dir.newFile()))
     @Test fun closingDeletesTheFile() { val f = dir.newFile(); val p = SpooledPcm.prepare(Gen(44_100, 2, 100) { _, _ -> 0.1 }, 44_100, 1.0, f); assertNotNull(p); p!!.close() }
+
+    @Test fun stretchingDoesNotFadeInTheFirstHit() {
+        val p = prepare(Gen(44_100, 2, 44_100) { i, _ -> 0.5 * kotlin.math.cos(i * 0.05) }, 44_100, 1.03)
+        assertEquals(0.5, p.sample(0, 0), 0.001)
+    }
+
+    @Test fun limiterSettingsThatWouldRunAwayAreRefused() {
+        fun plan(release: Double) = DjPlan(44_100, 100, listOf(DjPlan.DeckSpec("A", "t", events = listOf(DjPlan.DeckEvent(0, DjPlan.Op.PLAY)), lanes = emptyMap())), DjPlan.MasterSpec(release = release))
+        plan(0.0002).validate()
+        for (bad in listOf(-1.0, 1.5, Double.NaN)) assertTrue("$bad", runCatching { plan(bad).validate() }.isFailure)
+    }
 }

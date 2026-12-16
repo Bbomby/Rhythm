@@ -20,6 +20,9 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** Receives stereo frames one by one. An interface of its own, because a Kotlin function type would box every sample. */
+fun interface FrameSink { fun push(l: Float, r: Float) }
+
 /** Interleaved PCM handed over in pieces, so a long song is never held in memory. */
 interface PcmStream {
     val sampleRate: Int
@@ -60,15 +63,15 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
                     val ch = f.channel
                     val bytes = ByteBuffer.allocateDirect(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
                     var frames = 0L
-                    val sink: (Float, Float) -> Unit = { l, r ->
+                    val sink = FrameSink { l, r ->
                         bytes.putShort(toShort(l)).putShort(toShort(r))
                         frames++
                         if (!bytes.hasRemaining()) { bytes.flip(); while (bytes.hasRemaining()) ch.write(bytes); bytes.clear() }
                     }
                     val stretch = if (abs(speed - 1) < 1e-6) null else WsolaStretch(outRate, speed, sink)
-                    val toRate: (Float, Float) -> Unit = if (stretch == null) sink else stretch::push
+                    val toRate: FrameSink = stretch ?: sink
                     val resample = if (input.sampleRate == outRate) null else SincResampler(input.sampleRate, outRate, toRate)
-                    val feed: (Float, Float) -> Unit = if (resample == null) toRate else resample::push
+                    val feed: FrameSink = resample ?: toRate
                     val buf = FloatArray(4096 * input.channels)
                     val c = input.channels
                     while (true) {
@@ -77,7 +80,7 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
                         if (n < 0) break
                         for (i in 0 until n) {
                             val l = buf[i * c]
-                            feed(l, if (c > 1) buf[i * c + 1] else l)
+                            feed.push(l, if (c > 1) buf[i * c + 1] else l)
                         }
                     }
                     resample?.finish()
@@ -103,7 +106,7 @@ class SpooledPcm private constructor(private val file: File, private val map: Ar
 }
 
 /** Windowed-sinc sample rate conversion, stereo, streaming, without drift: positions are exact fractions. */
-class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit) {
+class SincResampler(from: Int, to: Int, private val out: FrameSink) : FrameSink {
     private val g = gcd(from, to)
     private val step = from / g
     private val phases = to / g
@@ -111,8 +114,8 @@ class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit)
     private val half = (32 / min(1.0, to.toDouble() / from)).toInt()
     private val taps = 2 * half
     private val table = Array(phases) { p -> kernel(p.toDouble() / phases) }
-    private val l = FloatArray(taps * 2)
-    private val r = FloatArray(taps * 2)
+    private val left = FloatArray(taps * 2)
+    private val right = FloatArray(taps * 2)
     private var w = 0
     private var have = 0L
     private var pos = 0L
@@ -131,16 +134,16 @@ class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit)
         return FloatArray(taps) { (k[it] / sum).toFloat() }
     }
 
-    fun push(x: Float, y: Float) {
-        store(x, y)
+    override fun push(l: Float, r: Float) {
+        store(l, r)
         // `pos` is the first sample under the kernel; enough samples have arrived when its last one has
         while (have >= pos + taps) {
             val k = table[phase]
             var a = 0f
             var b = 0f
             var j = ((w - (have - pos).toInt()) % taps + taps) % taps
-            for (i in 0 until taps) { a += l[j + i] * k[i]; b += r[j + i] * k[i] }
-            out(a, b)
+            for (i in 0 until taps) { a += left[j + i] * k[i]; b += right[j + i] * k[i] }
+            out.push(a, b)
             phase += step
             pos += phase / phases
             phase %= phases
@@ -151,8 +154,8 @@ class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit)
 
     private fun store(x: Float, y: Float) {
         // written twice, so a kernel's span is always contiguous
-        l[w] = x; l[w + taps] = x
-        r[w] = y; r[w + taps] = y
+        left[w] = x; left[w + taps] = x
+        right[w] = y; right[w + taps] = y
         w = (w + 1) % taps
         have++
     }
@@ -165,14 +168,14 @@ class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit)
  * Output frame n always comes from around source frame n * speed: the search moves a splice by at most
  * [SEARCH_S], and the error never accumulates, which is what keeps two songs on the beat for minutes.
  */
-class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float, Float) -> Unit) {
+class WsolaStretch(rate: Int, private val speed: Double, private val out: FrameSink) : FrameSink {
     private val hop = (rate * HOP_S).toInt()
     private val search = (rate * SEARCH_S).toInt()
     private val window = FloatArray(2 * hop) { (0.5 - 0.5 * cos(PI * it / hop)).toFloat() }
     private val cap = 1 shl (32 - Integer.numberOfLeadingZeros(8 * hop + 4 * search))
     private val mask = (cap - 1).toLong()
-    private val l = FloatArray(cap)
-    private val r = FloatArray(cap)
+    private val left = FloatArray(cap)
+    private val right = FloatArray(cap)
     private val tailL = FloatArray(hop)
     private val tailR = FloatArray(hop)
     private var have = 0L
@@ -181,9 +184,9 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float
     private var total = -1L
     private var written = 0L
 
-    fun push(x: Float, y: Float) {
-        l[(have and mask).toInt()] = x
-        r[(have and mask).toInt()] = y
+    override fun push(l: Float, r: Float) {
+        left[(have and mask).toInt()] = l
+        right[(have and mask).toInt()] = r
         have++
         while (ready()) splice()
     }
@@ -206,15 +209,14 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float
         }
         for (i in 0 until hop) {
             val j = ((at + i) and mask).toInt()
-            val w = window[i]
-            emit(tailL[i] + l[j] * w, tailR[i] + r[j] * w)
+            val w = if (block == 0L) 1f else window[i] // the song's first hit is not faded in
+            emit(tailL[i] + left[j] * w, tailR[i] + right[j] * w)
         }
-        if (block == 0L) Unit
         for (i in 0 until hop) {
             val j = ((at + hop + i) and mask).toInt()
             val w = window[hop + i]
-            tailL[i] = l[j] * w
-            tailR[i] = r[j] * w
+            tailL[i] = left[j] * w
+            tailR[i] = right[j] * w
         }
         last = at
         block++
@@ -249,8 +251,8 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float
         while (i < hop) {
             val p = ((a + i) and mask).toInt()
             val q = ((b + i) and mask).toInt()
-            val x = l[p] + r[p]
-            val y = l[q] + r[q]
+            val x = left[p] + right[p]
+            val y = left[q] + right[q]
             xy += x * y
             yy += y * y
             i += step
@@ -261,7 +263,7 @@ class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float
     private fun emit(x: Float, y: Float) {
         if (total in 0..written) return
         written++
-        out(x, y)
+        out.push(x, y)
     }
 
     companion object {

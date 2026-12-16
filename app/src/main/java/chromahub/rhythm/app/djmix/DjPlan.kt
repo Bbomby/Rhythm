@@ -116,7 +116,11 @@ class DjPlan(
                 if (e.op == Op.LOOP) require(e.length >= DeckProcessor.DECLICK) { "${d.id}: loop of ${e.length} frames" }
             }
         }
-        require(master.ceiling in 0.1..1.0 && master.lookahead >= 1) { "limiter settings" }
+        for (d in decks) {
+            require(d.trim.isFinite() && d.trim >= 0) { "${d.id}: trim ${d.trim}" }
+        }
+        // a release outside 0..1 makes the limiter's gain run away instead of returning to 1
+        require(master.ceiling in 0.1..1.0 && master.lookahead in 1..sampleRate && master.release in 0.0..1.0) { "limiter settings" }
     }
 }
 
@@ -150,6 +154,7 @@ class Lane(param: DeckParam, points: List<Point>) {
 
     init {
         require(points.isNotEmpty()) { "empty lane for ${param.key}" }
+        require(points.all { it.value.isFinite() }) { "${param.key} is not a number" }
         val sorted = points.sortedBy { it.at }
         at = LongArray(sorted.size) { sorted[it].at }
         v = DoubleArray(sorted.size) { if (log) kotlin.math.ln(maxOf(sorted[it].value, 1e-9)) else sorted[it].value }

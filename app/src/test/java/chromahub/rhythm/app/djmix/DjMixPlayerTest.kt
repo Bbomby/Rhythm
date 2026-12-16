@@ -30,7 +30,9 @@ class DjMixPlayerTest {
         @Synchronized override fun pause() { tick(); playing = false }
         @Synchronized override fun flush() { heardAudio.clear(); buffered = 0; played = 0.0; started = System.nanoTime() }
         @Synchronized override fun heard(): Long { tick(); return played.toLong() }
-        override fun release() {}
+        @Volatile var released = false
+        @Synchronized fun left(): Long { tick(); return buffered - played.toLong() }
+        override fun release() { released = true }
         companion object { const val CAP = 4096 }
     }
 
@@ -84,4 +86,59 @@ class DjMixPlayerTest {
     }
 
     @Test fun releasingMidMixStopsBothThreads() { val m = DjMixPlayer(plan(30), { tone }, FakeSink(rate, 1.0)); m.start(); Thread.sleep(50); m.release(); assertTrue(Thread.getAllStackTraces().keys.none { it.name.startsWith("dj-mix") && it.isAlive }) }
+
+    /** The end is reported when the last sample has been heard, not when it was handed over. */
+    @Test fun endsOnlyAfterTheLastSampleIsHeard() {
+        for (cancel in listOf(false, true)) {
+            val s = FakeSink(rate, 1.0); val end = CountDownLatch(1); var left = -1L
+            val m = DjMixPlayer(plan(1), { tone }, s) { left = s.left(); end.countDown() }
+            m.start()
+            if (cancel) { Thread.sleep(300); m.cancel() }
+            assertTrue(end.await(10, TimeUnit.SECONDS))
+            assertEquals(0L, left)
+            m.release()
+        }
+    }
+
+    @Test fun theLastOfSeveralQuickSeeksWins() {
+        val p = plan(40); val s = FakeSink(rate, 8.0); val end = CountDownLatch(1)
+        val m = DjMixPlayer(p, { tone }, s) { end.countDown() }
+        m.start(); Thread.sleep(50)
+        for (k in listOf(39, 5, 38, 12, 36)) { m.seek(rate * k.toLong()); Thread.sleep(3) }
+        assertTrue(m.position >= rate * 36L)
+        assertTrue(end.await(20, TimeUnit.SECONDS))
+        assertTrue("length ${s.heardAudio.size}", s.heardAudio.toFloatArray().contentEquals(direct(p).copyOfRange(rate * 36, rate * 40)))
+        m.release()
+    }
+
+    @Test fun releaseDuringALongSeekStopsFirstAndClosesAfterwards() {
+        val p = plan(3600); val s = FakeSink(rate, 1.0); var alive = true; val closed = CountDownLatch(1)
+        val m = DjMixPlayer(p, { tone }, s)
+        m.start(); Thread.sleep(50); m.seek(rate * 3590L); Thread.sleep(30)
+        val t = System.nanoTime()
+        m.release { alive = Thread.getAllStackTraces().keys.any { it.name == "dj-mix-render" || it.name == "dj-mix-output" }; closed.countDown() }
+        assertTrue(closed.await(5, TimeUnit.SECONDS))
+        assertTrue("took too long", System.nanoTime() - t < 1_000_000_000L)
+        assertTrue(s.released && !alive)
+    }
+
+    @Test fun cancelWhilePausedOrSeekingEndsAtOnce() {
+        for (seek in listOf(false, true)) {
+            val end = CountDownLatch(1)
+            val m = DjMixPlayer(plan(600), { tone }, FakeSink(rate, 1.0)) { end.countDown() }
+            m.start(); Thread.sleep(200)
+            if (seek) { m.cancel(); m.seek(rate * 500L) } else { m.pause(); m.cancel() }
+            assertTrue(end.await(2, TimeUnit.SECONDS))
+            m.release()
+        }
+    }
+
+    @Test fun aTinyRenderAheadStillPlays() {
+        val p = plan(2); val s = FakeSink(rate, 4.0); val end = CountDownLatch(1)
+        val m = DjMixPlayer(p, { tone }, s, aheadSeconds = 0.001) { end.countDown() }
+        m.start()
+        assertTrue(end.await(10, TimeUnit.SECONDS))
+        assertEquals(p.length.toInt(), s.heardAudio.size)
+        m.release()
+    }
 }
