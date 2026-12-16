@@ -2,6 +2,13 @@
 <!-- Debug builds only: a second icon that plays a prepared DJ mix through the mixing engine. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <!-- With two icons Android may pick either as "the app" for shortcuts and restarts. INFO is asked first and names the real one. -->
+        <activity android:name="chromahub.rhythm.app.activities.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
+        </activity>
         <activity
             android:name="chromahub.rhythm.app.djmix.DjMixLabActivity"
             android:exported="true"
