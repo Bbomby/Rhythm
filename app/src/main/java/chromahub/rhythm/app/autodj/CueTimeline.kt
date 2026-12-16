@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.content.Context
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -245,6 +248,9 @@ fun PlayerCueStrip(
 ) {
     val session by AutoDjSession.active.collectAsState()
     val cueSet by AutoDjSession.cueSet.collectAsState()
+    val context = LocalContext.current
+    val shown by remember { CueDisplay.onPlayer(context) }.collectAsState()
+    if (!shown) return
     val id = songId ?: return
     val inMix = session?.next?.containsKey(id) == true
     if (!inMix && id !in cueSet) return
@@ -270,5 +276,22 @@ fun PlayerCueStrip(
         }
         CueTimeline(sheet, height = 40.dp, positionMs = positionMs, mixInMs = mixIn, mixOutMs = mixOut)
         CueLabels(sheet, positionMs, onSeek)
+    }
+}
+
+/** Whether the player screen shows the song's parts and cue points during a mix. Kept across restarts. */
+object CueDisplay {
+    private const val PREFS = "autodj_display"
+    private const val KEY_ON_PLAYER = "cues_on_player"
+    private var flow: MutableStateFlow<Boolean>? = null
+
+    @Synchronized
+    fun onPlayer(context: Context): StateFlow<Boolean> = flow ?: MutableStateFlow(
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ON_PLAYER, true),
+    ).also { flow = it }
+
+    fun setOnPlayer(context: Context, on: Boolean) {
+        (onPlayer(context) as MutableStateFlow).value = on
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ON_PLAYER, on).apply()
     }
 }

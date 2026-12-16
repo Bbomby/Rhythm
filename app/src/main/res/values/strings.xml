@@ -3537,6 +3537,8 @@
     <string name="autodj_blend">Longest blend</string>
     <string name="autodj_bars">%1$d bars</string>
     <string name="autodj_harmonic">Mix in key</string>
+    <string name="autodj_cues_on_player">Song parts on the player</string>
+    <string name="autodj_cues_on_player_desc">Show intro, build, drop and cue points on the player while a mix or set plays</string>
     <string name="autodj_harmonic_desc">Prefer songs whose keys go together</string>
     <string name="autodj_from_current">Start from the current song</string>
     <string name="autodj_generate">Generate mix</string>
