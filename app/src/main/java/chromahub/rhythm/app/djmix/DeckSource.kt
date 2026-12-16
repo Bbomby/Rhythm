@@ -1,0 +1,272 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Rhythm contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+package chromahub.rhythm.app.djmix
+
+import java.io.Closeable
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Interleaved PCM handed over in pieces, so a long song is never held in memory. */
+interface PcmStream {
+    val sampleRate: Int
+    val channels: Int
+
+    /** Fills [out] with whole frames; returns frames written, or -1 at the end. */
+    fun read(out: FloatArray): Int
+}
+
+/**
+ * A deck's audio as a file of 16-bit stereo at the plan's rate and the deck's speed, memory-mapped.
+ * Loops, jumps and backspins need random access to a song that may be an hour long; the file gives
+ * that without holding the song in the heap. Prepared before the song is needed, deleted afterwards.
+ */
+class SpooledPcm private constructor(private val file: File, private val map: Array<MappedByteBuffer>, override val frames: Long) : PcmSource, Closeable {
+    override fun sample(frame: Long, channel: Int): Double {
+        val at = frame * 4 + channel * 2
+        return map[(at shr WINDOW_BITS).toInt()].getShort((at and WINDOW_MASK).toInt()) / 32768.0
+    }
+
+    /** The mapping itself is released by the garbage collector; the file only has to lose its name. */
+    override fun close() { file.delete() }
+
+    companion object {
+        private const val WINDOW_BITS = 28
+        private const val WINDOW_MASK = (1L shl WINDOW_BITS) - 1
+
+        /**
+         * Runs [input] through channel mapping, resampling and stretching into [file].
+         * @param speed playback speed with the pitch kept; 1.0 is untouched.
+         * @param cancelled polled between blocks; a cancelled preparation leaves no file.
+         */
+        fun prepare(input: PcmStream, outRate: Int, speed: Double, file: File, cancelled: () -> Boolean = { false }): SpooledPcm? {
+            var done = false
+            try {
+                RandomAccessFile(file, "rw").use { f ->
+                    f.setLength(0)
+                    val ch = f.channel
+                    val bytes = ByteBuffer.allocateDirect(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
+                    var frames = 0L
+                    val sink: (Float, Float) -> Unit = { l, r ->
+                        bytes.putShort(toShort(l)).putShort(toShort(r))
+                        frames++
+                        if (!bytes.hasRemaining()) { bytes.flip(); while (bytes.hasRemaining()) ch.write(bytes); bytes.clear() }
+                    }
+                    val stretch = if (abs(speed - 1) < 1e-6) null else WsolaStretch(outRate, speed, sink)
+                    val toRate: (Float, Float) -> Unit = if (stretch == null) sink else stretch::push
+                    val resample = if (input.sampleRate == outRate) null else SincResampler(input.sampleRate, outRate, toRate)
+                    val feed: (Float, Float) -> Unit = if (resample == null) toRate else resample::push
+                    val buf = FloatArray(4096 * input.channels)
+                    val c = input.channels
+                    while (true) {
+                        if (cancelled()) return null
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        for (i in 0 until n) {
+                            val l = buf[i * c]
+                            feed(l, if (c > 1) buf[i * c + 1] else l)
+                        }
+                    }
+                    resample?.finish()
+                    stretch?.finish()
+                    bytes.flip()
+                    while (bytes.hasRemaining()) ch.write(bytes)
+                    if (frames == 0L) return null
+                    val size = frames * 4
+                    val maps = Array(((size - 1) shr WINDOW_BITS).toInt() + 1) { k ->
+                        val from = k.toLong() shl WINDOW_BITS
+                        ch.map(FileChannel.MapMode.READ_ONLY, from, min(size - from, 1L shl WINDOW_BITS)).apply { order(ByteOrder.LITTLE_ENDIAN) }
+                    }
+                    done = true
+                    return SpooledPcm(file, maps, frames)
+                }
+            } finally {
+                if (!done) file.delete()
+            }
+        }
+
+        private fun toShort(x: Float): Short = Math.round(x.coerceIn(-1f, 1f) * 32767f).toShort()
+    }
+}
+
+/** Windowed-sinc sample rate conversion, stereo, streaming, without drift: positions are exact fractions. */
+class SincResampler(from: Int, to: Int, private val out: (Float, Float) -> Unit) {
+    private val g = gcd(from, to)
+    private val step = from / g
+    private val phases = to / g
+    private val cut = min(1.0, to.toDouble() / from) * 0.94
+    private val half = (32 / min(1.0, to.toDouble() / from)).toInt()
+    private val taps = 2 * half
+    private val table = Array(phases) { p -> kernel(p.toDouble() / phases) }
+    private val l = FloatArray(taps * 2)
+    private val r = FloatArray(taps * 2)
+    private var w = 0
+    private var have = 0L
+    private var pos = 0L
+    private var phase = 0
+
+    init { repeat(half - 1) { store(0f, 0f) } }
+
+    private fun kernel(f: Double): FloatArray {
+        val k = DoubleArray(taps) { i ->
+            val x = i - (half - 1) - f
+            val s = if (abs(x) < 1e-9) cut else sin(PI * cut * x) / (PI * x)
+            val u = (x + half) / taps
+            s * (0.42 - 0.5 * cos(2 * PI * u) + 0.08 * cos(4 * PI * u))
+        }
+        val sum = k.sum()
+        return FloatArray(taps) { (k[it] / sum).toFloat() }
+    }
+
+    fun push(x: Float, y: Float) {
+        store(x, y)
+        // `pos` is the first sample under the kernel; enough samples have arrived when its last one has
+        while (have >= pos + taps) {
+            val k = table[phase]
+            var a = 0f
+            var b = 0f
+            var j = ((w - (have - pos).toInt()) % taps + taps) % taps
+            for (i in 0 until taps) { a += l[j + i] * k[i]; b += r[j + i] * k[i] }
+            out(a, b)
+            phase += step
+            pos += phase / phases
+            phase %= phases
+        }
+    }
+
+    fun finish() = repeat(half) { push(0f, 0f) }
+
+    private fun store(x: Float, y: Float) {
+        // written twice, so a kernel's span is always contiguous
+        l[w] = x; l[w + taps] = x
+        r[w] = y; r[w + taps] = y
+        w = (w + 1) % taps
+        have++
+    }
+
+    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
+}
+
+/**
+ * Pitch-preserving stretch by overlap-add with a search for the best-matching splice (WSOLA).
+ * Output frame n always comes from around source frame n * speed: the search moves a splice by at most
+ * [SEARCH_S], and the error never accumulates, which is what keeps two songs on the beat for minutes.
+ */
+class WsolaStretch(rate: Int, private val speed: Double, private val out: (Float, Float) -> Unit) {
+    private val hop = (rate * HOP_S).toInt()
+    private val search = (rate * SEARCH_S).toInt()
+    private val window = FloatArray(2 * hop) { (0.5 - 0.5 * cos(PI * it / hop)).toFloat() }
+    private val cap = 1 shl (32 - Integer.numberOfLeadingZeros(8 * hop + 4 * search))
+    private val mask = (cap - 1).toLong()
+    private val l = FloatArray(cap)
+    private val r = FloatArray(cap)
+    private val tailL = FloatArray(hop)
+    private val tailR = FloatArray(hop)
+    private var have = 0L
+    private var block = 0L
+    private var last = 0L
+    private var total = -1L
+    private var written = 0L
+
+    fun push(x: Float, y: Float) {
+        l[(have and mask).toInt()] = x
+        r[(have and mask).toInt()] = y
+        have++
+        while (ready()) splice()
+    }
+
+    fun finish() {
+        val real = have
+        total = (real / speed).roundToLong()
+        while (written < total) push(0f, 0f)
+    }
+
+    private fun target() = (block * hop * speed).roundToLong()
+    private fun ready() = have >= target() + 2 * hop + search && (total < 0 || written < total)
+
+    private fun splice() {
+        val want = target()
+        var at = want
+        if (block > 0) {
+            val natural = last + hop // where the previous piece would simply have continued
+            at = best(natural, want)
+        }
+        for (i in 0 until hop) {
+            val j = ((at + i) and mask).toInt()
+            val w = window[i]
+            emit(tailL[i] + l[j] * w, tailR[i] + r[j] * w)
+        }
+        if (block == 0L) Unit
+        for (i in 0 until hop) {
+            val j = ((at + hop + i) and mask).toInt()
+            val w = window[hop + i]
+            tailL[i] = l[j] * w
+            tailR[i] = r[j] * w
+        }
+        last = at
+        block++
+    }
+
+    /** Splice near [want] whose start looks most like the audio at [natural]: coarse, then fine. */
+    private fun best(natural: Long, want: Long): Long {
+        if (natural == want) return want
+        val from = maxOf(want - search, have - cap + 1, 0)
+        val to = want + search
+        var bestAt = want
+        var bestScore = Float.NEGATIVE_INFINITY
+        var s = from
+        while (s <= to) {
+            val c = likeness(natural, s, 8)
+            if (c > bestScore) { bestScore = c; bestAt = s }
+            s += 4
+        }
+        val mid = bestAt
+        bestScore = Float.NEGATIVE_INFINITY
+        for (q in maxOf(from, mid - 4)..minOf(to, mid + 4)) {
+            val c = likeness(natural, q, 2)
+            if (c > bestScore) { bestScore = c; bestAt = q }
+        }
+        return bestAt
+    }
+
+    private fun likeness(a: Long, b: Long, step: Int): Float {
+        var xy = 0f
+        var yy = 1e-9f
+        var i = 0
+        while (i < hop) {
+            val p = ((a + i) and mask).toInt()
+            val q = ((b + i) and mask).toInt()
+            val x = l[p] + r[p]
+            val y = l[q] + r[q]
+            xy += x * y
+            yy += y * y
+            i += step
+        }
+        return xy / sqrt(yy)
+    }
+
+    private fun emit(x: Float, y: Float) {
+        if (total in 0..written) return
+        written++
+        out(x, y)
+    }
+
+    companion object {
+        /** Long enough to carry two periods of a 45 Hz sub, short enough not to double a snare. */
+        const val HOP_S = 0.024
+        const val SEARCH_S = 0.011
+    }
+}

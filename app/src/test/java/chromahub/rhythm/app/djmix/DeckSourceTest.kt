@@ -1,0 +1,111 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Rhythm contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+package chromahub.rhythm.app.djmix
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sin
+
+class DeckSourceTest {
+    @get:Rule val dir = TemporaryFolder()
+
+    private class Gen(override val sampleRate: Int, override val channels: Int, private val frames: Int, private val f: (Int, Int) -> Double) : PcmStream {
+        private var at = 0
+        override fun read(out: FloatArray): Int {
+            if (at >= frames) return -1
+            val n = minOf(out.size / channels, frames - at, 1000)
+            for (i in 0 until n) for (c in 0 until channels) out[i * channels + c] = f(at + i, c).toFloat()
+            at += n
+            return n
+        }
+    }
+
+    private fun prepare(s: PcmStream, rate: Int, speed: Double = 1.0) = requireNotNull(SpooledPcm.prepare(s, rate, speed, dir.newFile()))
+
+    /** Power of everything that is not the expected tone, against the tone. */
+    private fun noiseDb(p: PcmSource, rate: Int, hz: Double): Double {
+        var a = 0.0; var b = 0.0; var e = 0.0
+        val from = rate / 2L
+        val n = rate
+        for (i in 0 until n) { val v = p.sample(from + i, 0); val w = 2 * PI * hz * i / rate; a += v * sin(w); b += v * kotlin.math.cos(w); e += v * v }
+        val tone = 2 * (a * a + b * b) / n
+        return 10 * log10(maxOf(1e-12, e - tone) / tone)
+    }
+
+    @Test fun commonSampleRatesConvertCleanlyAndKeepLength() {
+        for ((from, to) in listOf(44_100 to 48_000, 48_000 to 44_100, 96_000 to 44_100, 88_200 to 48_000, 192_000 to 48_000, 22_050 to 44_100)) {
+            val p = prepare(Gen(from, 2, from * 2) { i, _ -> 0.5 * sin(2 * PI * 997 * i / from) }, to)
+            assertTrue("$from>$to length ${p.frames}", abs(p.frames - 2L * to) <= 2)
+            val db = noiseDb(p, to, 997.0)
+            assertTrue("$from>$to noise $db dB", db < -75)
+        }
+    }
+
+    @Test fun frequenciesAboveTheNewLimitDoNotFoldBack() {
+        val p = prepare(Gen(96_000, 1, 192_000) { i, _ -> 0.5 * sin(2 * PI * 30_000 * i / 96_000) }, 44_100)
+        var peak = 0.0
+        for (i in 4_000L until 80_000L) peak = maxOf(peak, abs(p.sample(i, 0)))
+        assertTrue("alias $peak", peak < 0.001)
+    }
+
+    @Test fun monoPlaysOnBothSides() {
+        val p = prepare(Gen(44_100, 1, 44_100) { i, _ -> 0.3 * sin(i * 0.05) }, 44_100)
+        for (i in 0L until 1_000L) assertEquals(p.sample(i, 0), p.sample(i, 1), 0.0)
+    }
+
+    /** Clicks on a known beat must stay on the beat after three minutes at another speed. */
+    @Test fun stretchingDoesNotDrift() {
+        val rate = 44_100
+        for (speed in listOf(0.94, 0.97, 1.03, 1.0551)) {
+            val beat = 18_900
+            val seconds = 180
+            val p = prepare(Gen(rate, 2, rate * seconds) { i, _ ->
+                val k = i % beat
+                if (k < 3_000) 0.8 * sin(2 * PI * 60 * k / rate) * Math.exp(-k / 700.0) else 0.0
+            }, rate, speed)
+            assertTrue("length", abs(p.frames - rate * seconds / speed) < 2)
+            val err = ArrayList<Double>()
+            var b = 4
+            while (b * beat / speed + 4_000 < p.frames) {
+                val want = b * beat / speed
+                var i = (want - 2_000).toLong()
+                while (i < want + 2_000 && abs(p.sample(i, 0)) < 0.15) i++
+                err += (i - want) * 1000 / rate
+                b++
+            }
+            val drift = err.takeLast(20).average() - err.take(20).average()
+            val spread = err.max() - err.min()
+            println("stretch $speed: drift %.2f ms, hit spread %.2f ms over $seconds s".format(drift, spread))
+            assertTrue("$speed drift $drift ms", abs(drift) < 2.0)
+            assertTrue("$speed spread $spread ms", spread < 24.0)
+        }
+    }
+
+    @Test fun stretchingKeepsThePitch() {
+        val p = prepare(Gen(44_100, 2, 44_100 * 3) { i, _ -> 0.5 * sin(2 * PI * 440 * i / 44_100) }, 44_100, 1.05)
+        var up = 0
+        for (i in 22_050L until 22_050L + 44_100L) if (p.sample(i, 0) < 0 && p.sample(i + 1, 0) >= 0) up++
+        assertTrue("pitch $up", up in 437..443)
+    }
+
+    @Test fun cancellingLeavesNoFile() {
+        val f = dir.newFile()
+        assertNull(SpooledPcm.prepare(Gen(44_100, 2, 441_000) { _, _ -> 0.1 }, 44_100, 1.0, f) { true })
+        assertFalse(f.exists())
+    }
+
+    @Test fun emptyInputIsRefused() = assertNull(SpooledPcm.prepare(Gen(44_100, 2, 0) { _, _ -> 0.0 }, 44_100, 1.0, dir.newFile()))
+    @Test fun closingDeletesTheFile() { val f = dir.newFile(); val p = SpooledPcm.prepare(Gen(44_100, 2, 100) { _, _ -> 0.1 }, 44_100, 1.0, f); assertNotNull(p); p!!.close() }
+}

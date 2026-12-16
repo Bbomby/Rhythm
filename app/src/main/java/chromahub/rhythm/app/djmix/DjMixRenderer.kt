@@ -423,6 +423,15 @@ class DjMixRenderer(private val plan: DjPlan, sources: (DjPlan.DeckSpec) -> PcmS
         return done
     }
 
+    /**
+     * Moves to output frame [to] with every deck, effect and the limiter in the state it would have had.
+     * Costs the render time of what is skipped, which the render-ahead thread pays, not the listener's audio.
+     */
+    fun skipTo(to: Long) {
+        val bin = FloatArray(1024)
+        while (position < to) if (render(bin, minOf(512L, to - position).toInt()) < 0) break
+    }
+
     private fun nextBlock() {
         mix.fill(0.0)
         if (t < plan.length) {
