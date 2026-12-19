@@ -253,3 +253,9 @@ We welcome contributions! See our [CONTRIBUTING.md](https://github.com/cromaguy/
 <sub>⭐ If Rhythm improved your daily listening, don't forget to star the repository! ⭐</sub>
 
 </div>
+
+## Support my work on this fork
+
+If you find this useful, you can buy me a coffee: https://buymeacoffee.com/bbomby
+
+<a href="https://buymeacoffee.com/bbomby"><img src=".github/buymeacoffee-qr.png" alt="Buy Me a Coffee QR code" width="180"></a>
